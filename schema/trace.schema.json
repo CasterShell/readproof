@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "readproof trace",
+  "type": "object",
+  "required": ["harness", "capabilities", "threads"],
+  "properties": {
+    "harness": { "type": "string" },
+    "capabilities": { "type": "object", "required": ["readRanges"], "properties": { "readRanges": { "enum": ["exact", "estimated", "none"] } } },
+    "threads": { "type": "array", "items": {
+      "type": "object", "required": ["id", "kind", "spans", "models"],
+      "properties": {
+        "id": { "type": "string" }, "kind": { "enum": ["main", "sub"] },
+        "parent": { "type": ["string", "null"] }, "parentSpan": { "type": ["string", "null"] },
+        "description": { "type": "string" }, "agentType": { "type": "string" },
+        "start": { "type": "string" }, "end": { "type": "string" },
+        "models": { "type": "array", "items": { "type": "string" } },
+        "badLines": { "type": "integer" },
+        "spans": { "type": "array", "items": {
+          "type": "object", "required": ["id", "thread", "kind", "start"],
+          "properties": {
+            "id": { "type": "string" }, "thread": { "type": "string" },
+            "kind": { "enum": ["user", "text", "think", "tool", "compaction", "interrupt"] },
+            "start": { "type": "string" }, "end": { "type": ["string", "null"] }, "model": { "type": ["string", "null"] },
+            "text": { "type": "string" }, "name": { "type": "string" }, "input": {}, "output": { "type": ["string", "null"] },
+            "error": { "type": "boolean" }, "persisted": { "type": "boolean" }, "advisor": { "type": ["string", "null"] },
+            "read": { "type": "object", "required": ["filePath"], "properties": {
+              "filePath": { "type": "string" }, "startLine": { "type": "integer" }, "numLines": { "type": "integer" },
+              "totalLines": { "type": ["integer", "null"] }, "content": { "type": ["string", "null"] },
+              "pdf": { "type": "boolean" }, "pages": { "type": ["string", "null"] } } },
+            "grep": { "type": "object", "properties": { "mode": { "type": "string" }, "content": { "type": "string" } } }
+          } } }
+      } } }
+  }
+}

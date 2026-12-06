@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "readproof report",
+  "description": "The only thing the page reads. The web app accepts a file of this shape.",
+  "type": "object",
+  "required": ["version", "summary", "documents", "failures", "claims", "handoffs", "timeline", "proof", "notChecked"],
+  "properties": {
+    "version": { "const": 1 },
+    "generatedAt": { "type": "string" }, "title": { "type": "string" }, "harness": { "type": "string" },
+    "readRanges": { "enum": ["exact", "estimated", "none"] },
+    "judge": { "type": ["string", "null"] }, "calibration": { "type": ["object", "null"] },
+    "summary": { "type": "object", "required": ["read", "failed", "said", "second"], "additionalProperties": { "type": "string" } },
+    "documents": { "type": "array", "items": { "type": "object", "required": ["name", "path", "kind", "unit", "ranges", "reads", "notes"], "properties": {
+      "kind": { "enum": ["text", "pdf"] }, "unit": { "enum": ["line", "page"] }, "total": { "type": ["integer", "null"] },
+      "pctMain": { "type": ["integer", "null"] }, "pctLoaded": { "type": ["integer", "null"] },
+      "lines": { "type": ["array", "null"], "items": { "type": ["string", "null"] }, "description": "null entries are lines nobody loaded and no file supplied" },
+      "ranges": { "type": "array", "items": { "type": "object", "required": ["from", "to", "state"], "properties": { "state": { "enum": ["never", "search", "lost", "helper", "read"] } } } } } } },
+    "failures": { "type": "array", "items": { "type": "object", "required": ["kind", "label", "span"] } },
+    "claims": { "type": "array", "items": { "type": "object", "required": ["id", "text", "span", "verdict"], "properties": {
+      "verdict": { "enum": ["supported", "supported_unread", "unread_part", "not_supported", "cant_tell", "not_checked"] },
+      "decidedBy": { "type": ["string", "null"], "description": "\"code\", or \"judge:<name>\"" },
+      "evidence": { "type": ["object", "null"] }, "flags": { "type": "array", "items": { "type": "string" } } } } },
+    "handoffs": { "type": "array", "items": { "type": "object", "required": ["kind", "basis", "label"], "properties": {
+      "kind": { "enum": ["checked", "replaced", "delegated", "switched", "advised"] }, "basis": { "enum": ["recorded", "inferred"] } } } },
+    "timeline": { "type": "array" },
+    "proof": { "type": "object", "description": "span id -> the recorded step behind a flag, cut to 1500 characters" },
+    "notChecked": { "type": "array", "items": { "type": "string" } }
+  }
+}

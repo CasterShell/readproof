@@ -1,0 +1,15 @@
+{
+  "name": "readproof",
+  "version": "0.1.0",
+  "description": "Shows, in plain words, how much of a document an AI model actually read, where it failed, what it said that the document does not support, and where another model checked its work.",
+  "type": "module",
+  "license": "MIT",
+  "bin": { "readproof": "bin/readproof.mjs" },
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "test": "node --test",
+    "demo": "node fixtures/make-demo.mjs demo && node bin/readproof.mjs report demo/11111111-2222-4333-8444-555555555555.jsonl --doc demo/lease.md --out demo/report.html --json demo/report.json --title \"Lease summary (invented demo)\""
+  },
+  "peerDependencies": { "pdfjs-dist": ">=4" },
+  "peerDependenciesMeta": { "pdfjs-dist": { "optional": true } }
+}

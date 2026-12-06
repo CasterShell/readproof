@@ -1,0 +1,6 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    { "name": "readproof-static", "runtimeExecutable": "node", "runtimeArgs": ["fixtures/serve.mjs", "4173"], "port": 4173 }
+  ]
+}

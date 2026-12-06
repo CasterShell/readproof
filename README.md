@@ -1,0 +1,130 @@
+# readproof
+
+**What did the model actually read?**
+
+You gave an AI model a document and it gave you an answer. readproof takes the recording of that session and shows, in plain words:
+
+1. **How much of the document it read.** Line by line, or page by page for PDFs.
+2. **Where it failed.** Steps that errored, results too big to fit, loops.
+3. **What it said that the document does not support.** Invented quotes, claims about parts it never read.
+4. **Where another model came in** to check its work, and what was rewritten afterwards.
+
+The result is one HTML file you can open, print or mail. No server.
+
+```
+The model read 41% of lease.md (lines 1–120 of 290). A helper agent read another 140 lines; the main model only got its report. 30 lines were never loaded.
+1 step failed.
+2 of 7 statements are not supported by the document; 1 is about parts it never read.
+A different model (model-b-large) checked the work, and 1 file was rewritten afterwards.
+```
+
+Every flag in the report opens to the recorded step behind it, and the report ends with a list of what it could not check.
+
+## Try it
+
+Needs Node 22 or later. Nothing to install.
+
+```
+npm run demo
+```
+
+This writes an invented session to `demo/` and a report to `demo/report.html`. Open that file.
+
+## Use it on a real session
+
+Today readproof reads [Claude Code](https://claude.com/claude-code) sessions, which are kept under `~/.claude/projects/<project>/<session id>.jsonl`.
+
+```
+node bin/readproof.mjs report <session.jsonl> --doc <the document> --out report.html
+```
+
+- `--doc` is the document the model was given. Repeat it for more than one. Without it, readproof lists every file the session read, but cannot show the text of unread parts.
+- `--judge claude` asks a second model about the statements that code checks could not settle. It runs through the Claude Code command line, so it uses your existing sign-in and needs no API key.
+- `--json report.json` also writes the data behind the page.
+
+**A report made from a real session holds what that session held**, which can include file contents and secrets. readproof blanks common key and password shapes, but that is a safety net, not a guarantee. Read a report before you share it.
+
+## The web app
+
+`web/index.html` is the same code running in a browser. Drop a session file and the document onto the page. Everything is worked out inside the page; the page's own security policy forbids every network call, so nothing can be uploaded.
+
+Serve the repository folder with any static server and open `/web/`. For a local look: `node fixtures/serve.mjs`.
+
+The web app runs the code checks only. To see a judge model's answers there, make `report.json` with the command line and drop that file on the page.
+
+## How statements are checked
+
+Code goes first, because code is repeatable:
+
+- **A quote must exist in the document.** If it does not, the statement is "not supported". If it exists but in a part the model never loaded, the report says so.
+- **A statement about "lines 265–275" or "page 9"** is flagged when the model never loaded those lines or that page.
+- **A number that appears nowhere in the document** is flagged as a hint, not a verdict, because a count or a sum can be worked out.
+
+A judge model only gets what code could not settle, and it cannot overturn a code check. It answers "supported", "not supported" or "can't tell", with a reason and the lines it relied on. Whether those lines were ever read is then decided by code, not by the judge. A reply that is malformed, or says "supported" without naming lines, becomes "can't tell", never a pass.
+
+### Any model can be the judge
+
+A judge is a command that takes a prompt and prints an answer. Copy `readproof.example.json`, put in the command for your tool, and pass `--config`. Only the `claude` entry has been run for real; the other entries in the example are starting points, so check each tool's own documentation for its exact command. A judge from a different model family than the one that did the work is the better choice where you have one, because the two are less likely to make the same mistake.
+
+### Check the judge against yourself
+
+A judge is another model and can be wrong. Before you trust one:
+
+```
+node bin/readproof.mjs labels report.json --out labels.json
+# mark each statement yourself, before looking at the judge's answers
+node bin/readproof.mjs agreement report.json labels.json --out calibration.json
+node bin/readproof.mjs report <session> --doc <doc> --judge claude --calibration calibration.json
+```
+
+The report then states how often the judge agreed with a person, and how often it passed something the person failed. Without this, the report says the judge's error rate is unknown.
+
+## What the five colours mean
+
+| State | Meaning |
+|---|---|
+| Read by the model | A read step returned these lines to the main model. |
+| Read only by a helper agent | A helper read them. The main model got the helper's report, not the text. |
+| Read, then possibly forgotten | Read before the model's memory was replaced by a summary. |
+| Seen only as a search hit | A search printed this one line. Nothing around it was loaded. |
+| Never loaded | No step in the session returned these lines. |
+
+## Limits
+
+- Reading a line is not the same as using it. readproof shows what was loaded, not what was understood.
+- Reading done through shell commands or web fetches is not counted as coverage. The report says when such steps mention your document.
+- Only the final answer of each turn is checked.
+- Helper-agent files record the lines read but not the file's length. Pass `--doc` to get a percentage for those.
+- PDF coverage is by page. A whole-file PDF read is confirmed against real sessions. A read by page range is built from the documented request shape and has not been confirmed against a real session. Exact page counts need `pdfjs-dist` installed; without it the count is an estimate.
+- The "replaced" finding is worked out from the order of events and is labelled as such.
+
+## Other agent tools
+
+Each tool's session format is handled by one adapter file. See `src/adapters/README.md` for the trace shape and the four rules an adapter must keep. An adapter states how exact its evidence is, and the report passes that on to the reader.
+
+## Layout
+
+```
+bin/readproof.mjs        command line
+src/adapters/            session files -> neutral trace
+src/coverage.js          which lines and pages were loaded
+src/failures.js          what went wrong
+src/claims.js            statements, code checks, judge prompt, agreement
+src/handoffs.js          where another model came in
+src/report.js            the report object and its four sentences
+src/render/              the page (shared by the HTML file and the web app)
+src/node/                disk, judge process, HTML writer
+web/                     the drag-and-drop page
+fixtures/                an invented session with a known truth, and a stand-in judge
+test/                    node --test
+```
+
+No dependencies. `pdfjs-dist` is optional.
+
+## Where the ideas come from
+
+The design follows lessons from the MEGA.dev course on agent traces and evals: record what the model actually processed, do not take a model's own account as proof, let code decide what code can decide, check a judge against your own labels, and say plainly what was not checked. No course material is included here.
+
+## Licence
+
+MIT.

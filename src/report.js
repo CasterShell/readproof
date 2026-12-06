@@ -1,0 +1,116 @@
+// Puts the four answers into one report object: the only thing the page reads.
+
+import { coverage, baseName } from './coverage.js';
+import { failures, isRealFailure } from './failures.js';
+import { extractClaims } from './claims.js';
+import { handoffs } from './handoffs.js';
+import { redactDeep } from './redact.js';
+
+export const REPORT_VERSION = 1;
+const CUT = 1500;
+const cut = (v) => { const s = typeof v === 'string' ? v : JSON.stringify(v ?? ''); return s.length <= CUT ? s : `${s.slice(0, CUT)} …[+${s.length - CUT} characters cut]`; };
+const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
+const span = (r) => (r.from === r.to ? `${r.from}` : `${r.from}–${r.to}`);
+
+/** trace + docs -> report. docs = [{ path, text?, pages? }]. Pass generatedAt so the output is repeatable. */
+export function buildReport({ trace, docs = [], generatedAt = '', title = '' }) {
+  const documents = coverage(trace, docs);
+  const report = {
+    version: REPORT_VERSION, generatedAt, title, harness: trace.harness, readRanges: trace.capabilities.readRanges,
+    docsProvided: docs.length > 0, judge: null, calibration: null,
+    documents, failures: failures(trace), claims: extractClaims(trace, documents), handoffs: handoffs(trace),
+    timeline: trace.threads.map((t) => ({ id: t.id, kind: t.kind, start: t.start, end: t.end, models: t.models,
+      label: t.kind === 'main' ? 'Main model' : t.description || t.agentType || 'Helper agent' })),
+    proof: {}, summary: null, notChecked: [], stats: {},
+  };
+
+  const shell = trace.threads.flatMap((t) => t.spans).filter((s) => s.kind === 'tool' && /^(Bash|PowerShell|WebFetch)$/.test(s.name));
+  report.stats = {
+    badLines: trace.threads.reduce((n, t) => n + t.badLines, 0),
+    shellTouches: documents.map((d) => ({ name: d.name, n: shell.filter((s) => JSON.stringify(s.input).includes(d.name)).length })).filter((x) => x.n),
+  };
+
+  // Keep the recorded step behind every flag, so a reader can go from a claim to what was stored.
+  const spans = new Map(trace.threads.flatMap((t) => t.spans.map((s) => [s.id, s])));
+  const wanted = new Set([...documents.flatMap((d) => d.reads.map((r) => r.span)), ...report.failures.map((f) => f.span),
+    ...report.claims.map((c) => c.span), ...report.handoffs.map((h) => h.span)].filter(Boolean));
+  for (const id of wanted) {
+    const s = spans.get(id);
+    if (!s) continue;
+    report.proof[id] = { at: s.start, thread: s.thread, model: s.model || null, kind: s.kind, name: s.name || null,
+      input: s.kind === 'tool' ? cut(s.input) : null, output: s.kind === 'tool' ? cut(s.output) : null, text: s.text ? cut(s.text) : null };
+  }
+
+  report.stats.secretsRemoved = redactDeep(report);
+  return summarize(report);
+}
+
+/** (Re)write the four plain sentences and the list of what was not checked. Call again after a judge has run. */
+export function summarize(report) {
+  const { documents: docs, claims, handoffs: hs } = report;
+
+  const primary = report.docsProvided ? docs : docs.slice().sort((a, b) => (b.total || 0) - (a.total || 0)).slice(0, 3);
+  const readParts = primary.map((d) => {
+    const unit = d.unit;
+    if (!d.reads.length) return `The model never opened ${d.name}.`;
+    if (d.total == null) return d.pctLoaded === 100 ? `The model loaded all of ${d.name}.`
+      : `The model read ${unit}s ${d.ranges.filter((r) => r.state !== 'never').map(span).join(', ')} of ${d.name}; the total is unknown.`;
+    const mine = d.ranges.filter((r) => r.state === 'read');
+    if (d.totalKnown === false) return `The session loaded ${unit}s ${d.ranges.filter((r) => r.state !== 'never' && r.state !== 'search').slice(0, 3).map(span).join(', ')} of ${d.name}; the file's full length was not recorded.`;
+    let s = d.counts.read
+      ? `The model read ${d.pctMain}% of ${d.name} (${unit}s ${mine.slice(0, 3).map(span).join(', ')}${mine.length > 3 ? ', …' : ''} of ${d.total}).`
+      : `The main model read none of ${d.name} itself.`;
+    if (d.counts.helper) s += ` A helper agent read another ${plural(d.counts.helper, unit)}; the main model only got its report.`;
+    if (d.counts.lost) s += ` ${plural(d.counts.lost, unit)} ${d.counts.lost === 1 ? 'was' : 'were'} read before its memory was summarized and may be forgotten.`;
+    if (d.counts.never + d.counts.search) s += ` ${plural(d.counts.never + d.counts.search, unit)} ${d.counts.never + d.counts.search === 1 ? 'was' : 'were'} never loaded.`;
+    return s;
+  });
+  const read = readParts.length ? readParts.join(' ') : 'The session read no documents.';
+
+  const real = report.failures.filter(isRealFailure);
+  const other = report.failures.length - real.length;
+  const failed = (real.length ? `${plural(real.length, 'step')} failed.` : 'No step failed.')
+    + (other ? ` ${plural(other, 'other event')} worth knowing (a person stepping in, or memory being summarized).` : '');
+
+  const n = (v) => claims.filter((c) => c.verdict === v).length;
+  let said;
+  if (!claims.length) said = 'The model made no statements to check.';
+  else {
+    const bits = [`${n('not_supported')} of ${plural(claims.length, 'statement')} ${n('not_supported') === 1 || claims.length === 1 ? 'is' : 'are'} not supported by the document`];
+    if (n('unread_part') + n('supported_unread')) bits.push(`${n('unread_part') + n('supported_unread')} ${n('unread_part') + n('supported_unread') === 1 ? 'is' : 'are'} about parts it never read`);
+    if (n('cant_tell')) bits.push(`${n('cant_tell')} could not be decided`);
+    if (n('not_checked')) bits.push(`${n('not_checked')} ${n('not_checked') === 1 ? 'was' : 'were'} not checked (no judge model was run)`);
+    said = bits.join('; ') + '.';
+  }
+
+  const checks = hs.filter((h) => h.kind === 'checked'), replaced = hs.filter((h) => h.kind === 'replaced'), helpers = hs.filter((h) => h.kind === 'delegated');
+  let second;
+  if (checks.length) {
+    const who = checks.some((c) => c.otherModel) ? `A different model (${checks.find((c) => c.otherModel).by})` : 'A second agent on the same model';
+    second = `${who} checked the work${checks.length > 1 ? ` ${checks.length} times` : ''}`
+      + (replaced.length ? `, and ${plural(replaced.length, 'file')} ${replaced.length === 1 ? 'was' : 'were'} rewritten afterwards.` : ', and nothing was rewritten afterwards.');
+  } else if (replaced.length) second = `No check was recorded, but ${plural(replaced.length, 'file')} written by one agent ${replaced.length === 1 ? 'was' : 'were'} rewritten after another stepped in.`;
+  else second = 'No other model checked this work.';
+  if (helpers.length) second += ` ${plural(helpers.length, 'part')} of the job ${helpers.length === 1 ? 'was' : 'were'} handed to helper agents.`;
+
+  report.summary = { read, failed, said, second };
+
+  const nc = [];
+  if (report.readRanges !== 'exact') nc.push('This kind of session does not record exactly which lines were read, so coverage is an estimate.');
+  if (!report.docsProvided) nc.push('No document was provided. Unread parts are shown as blank, and a quote missing from the read parts cannot be ruled out.');
+  if (!report.judge && claims.some((c) => c.verdict === 'not_checked')) nc.push('No judge model was run. Only quotes and line or page references were checked, by code.');
+  if (report.judge && !report.calibration?.[report.judge]) nc.push(`The judge (${report.judge}) has not been compared with a person's own labels, so its error rate is unknown. A judge is another model and can be wrong.`);
+  if (report.judge && report.calibration?.[report.judge]) { const c = report.calibration[report.judge];
+    nc.push(`The judge (${report.judge}) agreed with a person on ${c.agree} of ${c.total} labelled statements${c.dangerous?.length ? `, and passed ${c.dangerous.length} that the person failed` : ''}.`); }
+  if (report.judgeCut) nc.push('The documents were too long to show the judge in full, so some statements were judged against the first part only.');
+  nc.push('Only the final answer of each turn was checked, not what the model said along the way.');
+  for (const t of report.stats.shellTouches || []) nc.push(`${plural(t.n, 'shell or web step')} mentioned ${t.name}. Reading done that way is not counted as coverage.`);
+  if (docs.some((d) => d.kind === 'pdf')) nc.push('For PDFs, coverage is by page. Whether the model took in every word on a page is not known.');
+  nc.push('Reading a line is not the same as using it. This report shows what was loaded, not what was understood.');
+  if (report.stats.badLines) nc.push(`${plural(report.stats.badLines, 'line')} of the session file could not be read.`);
+  if (report.stats.secretsRemoved) nc.push(`${plural(report.stats.secretsRemoved, 'thing')} that looked like a password or key ${report.stats.secretsRemoved === 1 ? 'was' : 'were'} removed. Others may remain: check before you share this report.`);
+  report.notChecked = nc;
+  return report;
+}
+
+export { baseName };

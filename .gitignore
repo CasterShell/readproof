@@ -1,0 +1,9 @@
+node_modules/
+demo/
+# Reports and sessions hold whatever the session held. Never commit real ones.
+report.html
+report.json
+labels.json
+calibration.json
+*.jsonl
+!fixtures/**

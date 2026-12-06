@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<!-- Nothing leaves this page: scripts and styles from here only, and no network calls at all. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; img-src 'self' data:">
+<title>readproof: what did the model actually read?</title>
+<link rel="stylesheet" href="../src/render/style.css">
+</head>
+<body>
+<main>
+  <header>
+    <p class="eyebrow">readproof</p>
+    <h1>What did the model actually read?</h1>
+    <p class="meta">Drop a Claude Code session file and the document it was given. Everything is worked out inside this page; nothing is uploaded.</p>
+  </header>
+  <section class="drop" id="drop">
+    <p><b>Drop files here</b>, or</p>
+    <p><button type="button" id="pick">Choose files</button></p>
+    <input type="file" id="input" multiple hidden>
+    <p class="meta">A session file (<code>.jsonl</code>), any helper-agent files that belong to it, and the documents (text or PDF). Or a <code>report.json</code> made by the command-line tool, which can include a judge model's answers.</p>
+    <ul class="files" id="files"></ul>
+  </section>
+  <div id="app"></div>
+</main>
+<script type="module" src="./app.js"></script>
+</body>
+</html>

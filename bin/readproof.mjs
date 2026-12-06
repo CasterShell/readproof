@@ -1,0 +1,101 @@
+#!/usr/bin/env node
+// readproof: what did the model actually read?
+import fs from 'node:fs';
+import path from 'node:path';
+import { buildTrace } from '../src/adapters/claude-code.js';
+import { buildReport, summarize } from '../src/report.js';
+import { judgePrompt, parseJudgeReply, applyJudge, labelsTemplate, agreement } from '../src/claims.js';
+import { loadSession, loadDoc } from '../src/node/load.js';
+import { runJudge, BUILTIN_JUDGES } from '../src/node/judge.js';
+import { toHtml } from '../src/node/html.js';
+
+const HELP = `readproof: what did the model actually read?
+
+  readproof report <session.jsonl | folder> [--doc <file>]... [options]
+      --doc <file>          a document the model was given (repeat for more). Text or PDF.
+      --judge <name>        ask a judge model about statements code could not settle (e.g. claude)
+      --config <file>       judges defined in a JSON file (see readproof.example.json)
+      --calibration <file>  agreement figures made by "readproof agreement"
+      --title <text>        heading for the report
+      --out <file.html>     where to write the page (default: report.html)
+      --json <file.json>    also write the report data
+
+  readproof labels <report.json> [--out labels.json]
+      a sheet for a person to mark each statement, without the judge's answers on it
+
+  readproof agreement <report.json> <labels.json> [<report.json> <labels.json>]... [--out calibration.json]
+      how often each judge agreed with the person
+
+A report made from a real session holds what that session held. Check it before you share it.`;
+
+function parseArgs(argv) {
+  const pos = [], opt = { doc: [] };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (!a.startsWith('--')) { pos.push(a); continue; }
+    const k = a.slice(2), v = argv[++i];
+    if (v === undefined) fail(`--${k} needs a value`);
+    if (k === 'doc') opt.doc.push(v); else opt[k] = v;
+  }
+  return { pos, opt };
+}
+function fail(msg) { console.error(`readproof: ${msg}`); process.exit(2); }
+const readJson = (p) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch (e) { fail(`cannot read ${p}: ${e.message}`); } };
+const write = (p, s) => { fs.mkdirSync(path.dirname(path.resolve(p)), { recursive: true }); fs.writeFileSync(p, s); };
+
+const [cmd, ...rest] = process.argv.slice(2);
+const { pos, opt } = parseArgs(rest);
+
+if (!cmd || cmd === 'help' || cmd === '--help' || cmd === '-h') { console.log(HELP); process.exit(0); }
+
+if (cmd === 'report') {
+  if (pos.length !== 1) fail('report needs one session file or folder');
+  if (!fs.existsSync(pos[0])) fail(`no such file or folder: ${pos[0]}`);
+  for (const d of opt.doc) if (!fs.existsSync(d)) fail(`no such document: ${d}`);
+  const trace = buildTrace(loadSession(pos[0]));
+  if (!trace.threads.length) fail('no Claude Code session records found in that file');
+  const docs = await Promise.all(opt.doc.map(loadDoc));
+  const report = buildReport({ trace, docs, generatedAt: new Date().toISOString(), title: opt.title || docs.map((d) => path.basename(d.path)).join(', ') });
+
+  if (opt.judge) {
+    const judges = [...(opt.config ? readJson(opt.config).judges || [] : []), ...BUILTIN_JUDGES];
+    const judge = judges.find((j) => j.name === opt.judge);
+    if (!judge) fail(`no judge named "${opt.judge}". Known: ${judges.map((j) => j.name).join(', ')}`);
+    const { prompt, ids, cut } = judgePrompt(report.claims, report.documents);
+    if (ids.length) {
+      console.error(`Asking judge "${judge.name}" about ${ids.length} statement(s)…`);
+      const r = runJudge(judge, prompt);
+      const answers = r.ok ? parseJudgeReply(r.stdout) : null;
+      if (!r.ok) console.error(`readproof: ${r.error}`);
+      else if (!answers) console.error('readproof: the judge reply was not the JSON asked for; those statements are marked "can\'t tell".');
+      applyJudge(report.claims, report.documents, answers || [], judge.name);
+    }
+    report.judge = judge.name;
+    report.judgeCut = cut;
+    if (opt.calibration) report.calibration = readJson(opt.calibration);
+    summarize(report);
+  }
+
+  const out = opt.out || 'report.html';
+  write(out, toHtml(report));
+  if (opt.json) write(opt.json, JSON.stringify(report, null, 1));
+  const s = report.summary;
+  console.log([s.read, s.failed, s.said, s.second].join('\n'));
+  console.log(`\nReport: ${out}`);
+} else if (cmd === 'labels') {
+  if (pos.length !== 1) fail('labels needs one report.json');
+  const out = opt.out || 'labels.json';
+  write(out, JSON.stringify(labelsTemplate(readJson(pos[0])), null, 1));
+  console.log(`Fill in the "label" of each statement in ${out}, then run: readproof agreement ${pos[0]} ${out}`);
+} else if (cmd === 'agreement') {
+  if (!pos.length || pos.length % 2) fail('agreement needs pairs: <report.json> <labels.json>');
+  const pairs = [];
+  for (let i = 0; i < pos.length; i += 2) pairs.push({ report: readJson(pos[i]), labels: readJson(pos[i + 1]) });
+  const res = agreement(pairs);
+  if (!Object.keys(res).length) console.log('No statement has both a judge answer and a label.');
+  for (const [name, j] of Object.entries(res)) {
+    console.log(`${name}: agreed with the person on ${j.agree} of ${j.total}`);
+    for (const t of j.dangerous) console.log(`  judge passed, person failed: ${t}`);
+  }
+  if (opt.out) write(opt.out, JSON.stringify(res, null, 1));
+} else fail(`unknown command "${cmd}". Run: readproof help`);

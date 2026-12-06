@@ -1,0 +1,11 @@
+{
+  "judges": [
+    {
+      "name": "claude-strong",
+      "cmd": ["claude", "-p", "--output-format", "json", "--tools", "", "--strict-mcp-config", "--no-session-persistence"],
+      "model": "opus"
+    },
+    { "name": "codex", "cmd": ["codex", "exec", "{prompt}"] },
+    { "name": "gemini", "cmd": ["gemini", "-p", "{prompt}"] }
+  ]
+}
