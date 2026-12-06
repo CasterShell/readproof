@@ -13,6 +13,7 @@ import { redactText } from '../src/redact.js';
 import { estimatePdfPages } from '../src/pdf.js';
 import { loadSession, loadDoc } from '../src/node/load.js';
 import { toHtml } from '../src/node/html.js';
+import { runJudge, resolveCommand } from '../src/node/judge.js';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'readproof-test-'));
 const demo = makeDemo(dir);
@@ -171,6 +172,34 @@ test('judge: a broken or dishonest reply never becomes a pass', async () => {
   const { report: r2 } = await fresh();
   applyJudge(r2.claims, r2.documents, [{ id: claim(r2, /Pets/).id, verdict: 'supported', reason: 'x', doc: 'lease.md', from: 270, to: 270 }], 'j');
   assert.equal(claim(r2, /Pets/).verdict, 'supported_unread');
+});
+
+test('judge runner: the prompt never reaches a shell, and unsafe arguments are refused', () => {
+  const shim = path.join(dir, 'shim.cmd');
+  const mark = path.join(dir, 'pwned.txt');
+  fs.writeFileSync(shim, '@echo off\r\nmore\r\n');
+  const evil = `x" & echo hacked> "${mark}" & rem %PATH%`;
+  const a = runJudge({ name: 'j', cmd: [shim, '{prompt}'] }, evil);
+  assert.equal(a.ok, false); assert.match(a.error, /standard input/);
+  const b = runJudge({ name: 'j', cmd: [shim, '--note', 'say "hi"'] }, 'p');
+  assert.equal(b.ok, false); assert.match(b.error, /not safe/);
+  const c = runJudge({ name: 'j', cmd: [shim], model: '%COMSPEC%' }, 'p');
+  assert.equal(c.ok, false);
+  if (process.platform === 'win32') {
+    const d = runJudge({ name: 'j', cmd: [shim, '--tools', '', 'a & b | c'] }, evil);
+    assert.equal(d.ok, true); assert.ok(d.stdout.includes(evil)); // came back as plain text, on standard input
+  }
+  assert.equal(fs.existsSync(mark), false);
+});
+
+test('judge runner: a command is looked up on PATH only, never in the folder readproof is run from', { skip: process.platform !== 'win32' }, () => {
+  const here = path.join(dir, 'here'), sub = path.join(here, 'bin'), good = path.join(dir, 'good');
+  for (const d of [sub, good]) fs.mkdirSync(d, { recursive: true });
+  for (const f of [path.join(here, 'judge.cmd'), path.join(sub, 'judge.exe'), path.join(good, 'judge.cmd')]) fs.writeFileSync(f, '');
+  const env = { PATH: ['.', here, sub, 'bin', good].join(';') };
+  assert.equal(resolveCommand('judge', { env, cwd: here }), path.join(good, 'judge.cmd'));
+  assert.equal(resolveCommand('judge', { env: { PATH: `.;${here}` }, cwd: here }), null);
+  assert.equal(runJudge({ cmd: ['readproof-no-such-judge'] }, 'p').ok, false);
 });
 
 test('agreement: counts matches and names the dangerous kind', async () => {
