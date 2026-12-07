@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { makeDemo, MAIN_MODEL, CHECK_MODEL } from '../fixtures/make-demo.mjs';
@@ -14,7 +16,8 @@ import { coverage } from '../src/coverage.js';
 import { redactText } from '../src/redact.js';
 import { estimatePdfPages } from '../src/pdf.js';
 import { loadSession, loadDoc } from '../src/node/load.js';
-import { toHtml } from '../src/node/html.js';
+import { toHtml, toLabelHtml } from '../src/node/html.js';
+import { blindReport, buildLabelsOutput } from '../src/render/label-page.js';
 import * as judgeMod from '../src/node/judge.js';
 const { runJudge, resolveCommand, BUILTIN_JUDGES } = judgeMod;
 
@@ -866,4 +869,181 @@ test('written files: notChecked reflects prose files and renderer shows file sou
   } finally {
     globalThis.document = prevDoc;
   }
+});
+
+test('label page: self-contained HTML has strict CSP with matching script hash and zero network or markup sinks', async () => {
+  const { report } = await fresh();
+  const html = toLabelHtml(report);
+  assert.ok(!/(src|href)="https?:/.test(html), 'no external http(s) URLs');
+  assert.ok(!/\bfetch\(|XMLHttpRequest|import\(/.test(html), 'no network calls or dynamic imports');
+  assert.ok(!/\b(innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b/.test(html), 'textContent-only DOM');
+  assert.ok(!/url\(\s*['"]?https?:/i.test(html), 'no external CSS urls');
+
+  const cspMatch = html.match(/<meta http-equiv="Content-Security-Policy" content="([^"]+)">/);
+  assert.ok(cspMatch, 'CSP meta tag must be present');
+  const csp = cspMatch[1];
+  for (const dir of ["default-src 'none'", "connect-src 'none'", "img-src 'none'", "base-uri 'none'", "form-action 'none'", "style-src 'unsafe-inline'"]) {
+    assert.ok(csp.includes(dir), `CSP missing directive: ${dir}`);
+  }
+  const hashMatch = csp.match(/script-src 'sha256-([^']+)'/);
+  assert.ok(hashMatch, 'CSP must pin inline script by sha256 hash');
+
+  const scriptMatch = html.match(/<script type="module">([\s\S]*?)<\/script>/);
+  assert.ok(scriptMatch, 'inline module script must be present');
+  assert.ok(!scriptMatch[1].includes('\r'), 'inline script uses LF line endings so browser CSP hash matches');
+  const expectedHash = crypto.createHash('sha256').update(scriptMatch[1], 'utf8').digest('base64');
+  assert.equal(hashMatch[1], expectedHash, 'CSP sha256 hash must match exact inline script bytes');
+
+  const labelSrc = fs.readFileSync(path.join(root, 'src', 'render', 'label-page.js'), 'utf8');
+  assert.ok(!/from\s+['"]node:/.test(labelSrc), 'src/render/label-page.js imports nothing from Node');
+});
+
+test('label page: strictly blinds judge answers, code verdicts, reasons, and flags while preserving docs and statements', async () => {
+  const { report } = await fresh();
+  applyJudge(
+    report.claims,
+    report.documents,
+    report.claims.map((c) => ({
+      id: c.id,
+      verdict: 'not_supported',
+      reason: 'UNIQUE_JUDGE_REASON_MARKER_98765',
+      doc: 'lease.md',
+      from: 40,
+      to: 40,
+    })),
+    'secret-judge-xyz',
+  );
+  report.judge = 'secret-judge-xyz';
+  summarize(report);
+
+  const html = toLabelHtml(report);
+  for (const leak of [
+    'secret-judge-xyz',
+    'UNIQUE_JUDGE_REASON_MARKER_98765',
+    'The quoted words are not anywhere',
+    'does not appear in the document',
+    'decidedBy',
+    'supported_unread',
+    'unread_part',
+  ]) {
+    assert.ok(!html.includes(leak), `blinded HTML leaked forbidden string: ${leak}`);
+  }
+
+  const dataMatch = html.match(/atob\("([A-Za-z0-9+/=]+)"\)/);
+  assert.ok(dataMatch, 'embedded gzipped payload must be present');
+  const payload = JSON.parse(zlib.gunzipSync(Buffer.from(dataMatch[1], 'base64')).toString('utf8'));
+
+  assert.deepEqual(Object.keys(payload).sort(), ['claims', 'documents', 'title']);
+  assert.equal(payload.documents.length, 1);
+  assert.deepEqual(Object.keys(payload.documents[0]).sort(), ['lines', 'name', 'unit']);
+  assert.equal(payload.documents[0].name, 'lease.md');
+  assert.equal(payload.documents[0].unit, 'line');
+  assert.equal(payload.documents[0].lines.length, 290);
+  assert.ok(payload.documents[0].lines[39].includes('60 days written notice'));
+
+  assert.equal(payload.claims.length, report.claims.length);
+  for (let i = 0; i < report.claims.length; i++) {
+    assert.deepEqual(Object.keys(payload.claims[i]).sort(), ['id', 'text']);
+    assert.equal(payload.claims[i].id, report.claims[i].id);
+    assert.equal(payload.claims[i].text, report.claims[i].text);
+  }
+});
+
+test('label page: blindReport handles missing docs and PDFs without extracted text', () => {
+  const empty = blindReport({ title: 'No docs', documents: [], claims: [{ id: 'c1', text: 'A statement here.', verdict: 'supported', reason: 'secret' }] });
+  assert.deepEqual(empty.documents, []);
+  assert.deepEqual(empty.claims, [{ id: 'c1', text: 'A statement here.' }]);
+
+  const pdf = blindReport({
+    title: 'PDF doc',
+    documents: [{ name: 'contract.pdf', unit: 'page', kind: 'pdf', lines: null, total: 8, pctMain: 25 }],
+    claims: [{ id: 'c1', text: 'Page 2 says yes.', verdict: 'cant_tell', flags: ['hint'] }],
+  });
+  assert.deepEqual(pdf.documents, [{ name: 'contract.pdf', unit: 'page', lines: null }]);
+  assert.deepEqual(pdf.claims, [{ id: 'c1', text: 'Page 2 says yes.' }]);
+});
+
+test('label page: refuses to build labels.json when any statement is unlabelled, and valid output works with agreement()', async () => {
+  const { report } = await fresh();
+  applyJudge(
+    report.claims,
+    report.documents,
+    report.claims.map((c) => ({ id: c.id, verdict: 'supported', reason: 'r', doc: 'lease.md', from: 40, to: 40 })),
+    'easy',
+  );
+  const payload = blindReport(report);
+
+  const partial = new Map();
+  partial.set(payload.claims[0].id, 'supported');
+  const refused = buildLabelsOutput(payload, partial);
+  assert.equal(refused.ok, false);
+  assert.equal(refused.missing.length, payload.claims.length - 1);
+  assert.equal(refused.missing[0].index, 1);
+  assert.equal(refused.missing[0].id, payload.claims[1].id);
+  assert.match(refused.error, /still needs? a label/);
+
+  const invalid = new Map(payload.claims.map((c) => [c.id, 'supported']));
+  invalid.set(payload.claims[2].id, 'bogus');
+  const refusedInvalid = buildLabelsOutput(payload, invalid);
+  assert.equal(refusedInvalid.ok, false);
+  assert.deepEqual(refusedInvalid.missing, [{ index: 2, id: payload.claims[2].id }]);
+
+  const complete = new Map(
+    payload.claims.map((c) => [
+      c.id,
+      /Pets/.test(c.text) ? 'not_supported' : /notice period/.test(c.text) ? 'supported' : 'cant_tell',
+    ]),
+  );
+  const built = buildLabelsOutput(payload, complete, '2026-12-07T12:00:00.000Z');
+  assert.equal(built.ok, true);
+  assert.equal(built.data.labelledAt, '2026-12-07T12:00:00.000Z');
+  assert.deepEqual(built.data.docs, ['lease.md']);
+  assert.equal(built.data.labels.length, payload.claims.length);
+
+  const agr = agreement([{ report, labels: built.data }]);
+  assert.equal(agr.easy.total, 4); // 3 open claims from final answer + 1 from written summary.md
+  assert.equal(agr.easy.agree, 1);
+  assert.equal(agr.easy.dangerous.length, 1);
+  assert.match(agr.easy.dangerous[0], /Pets/);
+});
+
+test('cli: readproof labels writes HTML for --out *.html or --html and keeps JSON backward-compatible', async () => {
+  const { report } = await fresh();
+  applyJudge(
+    report.claims,
+    report.documents,
+    report.claims.map((c) => ({ id: c.id, verdict: 'not_supported', reason: 'CLI_JUDGE_SECRET', doc: 'lease.md', from: 40, to: 40 })),
+    'cli-judge',
+  );
+  report.judge = 'cli-judge';
+  summarize(report);
+  const repPath = path.join(dir, 'labels-report.json');
+  fs.writeFileSync(repPath, JSON.stringify(report));
+
+  const htmlOut = path.join(dir, 'sheet.html');
+  const rHtml = spawnSync(process.execPath, [cli, 'labels', repPath, '--out', htmlOut], { encoding: 'utf8' });
+  assert.equal(rHtml.status, 0, rHtml.stderr);
+  const html = fs.readFileSync(htmlOut, 'utf8');
+  assert.match(html, /^<!doctype html>/i);
+  assert.ok(html.includes('Content-Security-Policy'));
+  assert.ok(!html.includes('CLI_JUDGE_SECRET'));
+  assert.ok(!html.includes('cli-judge'));
+
+  const htmlFlagOut = path.join(dir, 'flag-sheet.out');
+  const rFlag = spawnSync(process.execPath, [cli, 'labels', repPath, '--html', '--out', htmlFlagOut], { encoding: 'utf8' });
+  assert.equal(rFlag.status, 0, rFlag.stderr);
+  assert.match(fs.readFileSync(htmlFlagOut, 'utf8'), /^<!doctype html>/i);
+
+  const defaultHtmlDir = path.join(dir, 'default-html');
+  fs.mkdirSync(defaultHtmlDir, { recursive: true });
+  const rDefaultHtml = spawnSync(process.execPath, [cli, 'labels', repPath, '--html'], { cwd: defaultHtmlDir, encoding: 'utf8' });
+  assert.equal(rDefaultHtml.status, 0, rDefaultHtml.stderr);
+  assert.match(fs.readFileSync(path.join(defaultHtmlDir, 'labels.html'), 'utf8'), /^<!doctype html>/i);
+
+  const jsonOut = path.join(dir, 'sheet.json');
+  const rJson = spawnSync(process.execPath, [cli, 'labels', repPath, '--out', jsonOut], { encoding: 'utf8' });
+  assert.equal(rJson.status, 0, rJson.stderr);
+  const parsed = JSON.parse(fs.readFileSync(jsonOut, 'utf8'));
+  assert.equal(parsed.labels.length, report.claims.length);
+  assert.ok(parsed.labels.every((l) => l.label === ''));
 });

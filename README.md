@@ -90,13 +90,13 @@ On Windows, if a judge resolves to a standard npm `.cmd` shim, readproof runs No
 A judge is another model and can be wrong. Before you trust one:
 
 ```
-npx readproof labels report.json --out labels.json
-# mark each statement yourself, before looking at the judge's answers
+npx readproof labels report.json --out labels.html
+# open labels.html in your browser, mark each statement beside the document, and save labels.json
 npx readproof agreement report.json labels.json --out calibration.json
 npx readproof report <session> --doc <doc> --judge claude --calibration calibration.json
 ```
 
-(From a local checkout, replace `npx readproof` with `node bin/readproof.mjs`.)
+(From a local checkout, replace `npx readproof` with `node bin/readproof.mjs`.) `labels.html` is one self-contained page with no judge answers on it and no network calls; pass `--html` to write `labels.html` directly, or `--out labels.json` if you prefer to edit the JSON sheet by hand.
 
 The report then states how often the judge agreed with a person, and how often it passed something the person failed. Without this, the report says the judge's error rate is unknown.
 

@@ -7,7 +7,7 @@ import { buildReport, summarize } from '../src/report.js';
 import { judgePrompt, parseJudgeReply, applyJudge, labelsTemplate, agreement } from '../src/claims.js';
 import { loadSession, loadDoc } from '../src/node/load.js';
 import { runJudge, BUILTIN_JUDGES } from '../src/node/judge.js';
-import { toHtml } from '../src/node/html.js';
+import { toHtml, toLabelHtml } from '../src/node/html.js';
 
 const HELP = `readproof: what did the model actually read?
 
@@ -20,20 +20,24 @@ const HELP = `readproof: what did the model actually read?
       --out <file.html>     where to write the page (default: report.html)
       --json <file.json>    also write the report data
 
-  readproof labels <report.json> [--out labels.json]
-      a sheet for a person to mark each statement, without the judge's answers on it
+  readproof labels <report.json> [--out labels.json | labels.html] [--html]
+      a sheet or self-contained HTML page for a person to mark each statement, without the judge's answers on it
 
   readproof agreement <report.json> <labels.json> [<report.json> <labels.json>]... [--out calibration.json]
       how often each judge agreed with the person
 
 A report made from a real session holds what that session held. Check it before you share it.`;
 
+const FLAGS = new Set(['html']);
+
 function parseArgs(argv) {
   const pos = [], opt = { doc: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (!a.startsWith('--')) { pos.push(a); continue; }
-    const k = a.slice(2), v = argv[++i];
+    const k = a.slice(2);
+    if (FLAGS.has(k)) { opt[k] = true; continue; }
+    const v = argv[++i];
     if (v === undefined) fail(`--${k} needs a value`);
     if (k === 'doc') opt.doc.push(v); else opt[k] = v;
   }
@@ -84,9 +88,15 @@ if (cmd === 'report') {
   console.log(`\nReport: ${out}`);
 } else if (cmd === 'labels') {
   if (pos.length !== 1) fail('labels needs one report.json');
-  const out = opt.out || 'labels.json';
-  write(out, JSON.stringify(labelsTemplate(readJson(pos[0])), null, 1));
-  console.log(`Fill in the "label" of each statement in ${out}, then run: readproof agreement ${pos[0]} ${out}`);
+  const asHtml = Boolean(opt.html) || /\.html?$/i.test(opt.out || '');
+  const out = opt.out || (asHtml ? 'labels.html' : 'labels.json');
+  if (asHtml) {
+    write(out, toLabelHtml(readJson(pos[0])));
+    console.log(`Open ${out} in a browser to label each statement and save labels.json, then run: readproof agreement ${pos[0]} labels.json`);
+  } else {
+    write(out, JSON.stringify(labelsTemplate(readJson(pos[0])), null, 1));
+    console.log(`Fill in the "label" of each statement in ${out}, then run: readproof agreement ${pos[0]} ${out}`);
+  }
 } else if (cmd === 'agreement') {
   if (!pos.length || pos.length % 2) fail('agreement needs pairs: <report.json> <labels.json>');
   const pairs = [];
