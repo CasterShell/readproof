@@ -1,7 +1,7 @@
 // The model's statements, checked against the document.
 // Code decides what code can decide. A judge model only gets the rest, and can never overturn a code check.
 
-import { LOADED, stateAt } from './coverage.js';
+import { LOADED, stateAt, baseName } from './coverage.js';
 
 export const VERDICTS = {
   supported: 'Supported by the document',
@@ -209,17 +209,51 @@ export const labelsTemplate = (report) => ({
 
 const coarse = (v) => (v === 'supported' || v === 'supported_unread' ? 'supported' : v === 'not_supported' ? 'not_supported' : 'cant_tell');
 
-/** How often each judge agreed with a person. A judge that passes what a person failed is the dangerous kind. */
-export function agreement(pairs) {
+const ALLOWED_LABELS = new Set(['supported', 'not_supported', 'cant_tell']);
+
+const isoDate = (d) => {
+  if (d instanceof Date) return d.toISOString().slice(0, 10);
+  if (typeof d === 'string' && d.trim()) return d.trim().slice(0, 10);
+  return new Date().toISOString().slice(0, 10);
+};
+
+/** How often each judge agreed with a person, plus which documents and date were measured. A judge that passes what a person failed is the dangerous kind. */
+export function agreement(pairs, { date, warn } = {}) {
   const out = {};
+  const measuredDate = isoDate(date);
+  const onWarn = typeof warn === 'function' ? warn : (m) => console.warn(m);
   for (const { report, labels } of pairs) {
-    const mine = new Map(labels.labels.filter((l) => l.label).map((l) => [l.id, l.label]));
-    for (const c of report.claims) {
-      if (!c.decidedBy?.startsWith('judge:') || !mine.has(c.id)) continue;
-      const j = (out[c.decidedBy.slice(6)] ??= { agree: 0, total: 0, dangerous: [] });
+    if (!labels || !Array.isArray(labels.labels)) throw new Error('Invalid labels file: missing "labels" array.');
+    const mine = new Map();
+    for (const l of labels.labels) {
+      if (l.label == null || l.label === '') continue;
+      if (typeof l.label !== 'string' || !ALLOWED_LABELS.has(l.label)) {
+        throw new Error(`Invalid label "${l.label}" for statement ${l.id ?? '?'}: expected supported, not_supported or cant_tell.`);
+      }
+      mine.set(l.id, l);
+    }
+    const pairDocs = (report.documents || []).map((d) => baseName(d.name || d.path)).filter(Boolean);
+    const touched = new Set();
+    for (const c of report.claims || []) {
+      const entry = mine.get(c.id);
+      if (!c.decidedBy?.startsWith('judge:') || !entry) continue;
+      if (entry.text != null && entry.text !== '' && entry.text !== c.text) {
+        onWarn(`Skipping label for ${c.id}: label text does not match the statement in the report.`);
+        continue;
+      }
+      const name = c.decidedBy.slice(6);
+      const j = (out[name] ??= { agree: 0, total: 0, notSupported: 0, dangerous: [], docs: [], date: measuredDate });
+      touched.add(j);
       j.total++;
-      if (coarse(c.verdict) === mine.get(c.id)) j.agree++;
-      else if (coarse(c.verdict) === 'supported' && mine.get(c.id) === 'not_supported') j.dangerous.push(c.text);
+      if (entry.label === 'not_supported') j.notSupported++;
+      if (coarse(c.verdict) === entry.label) j.agree++;
+      else if (coarse(c.verdict) === 'supported' && entry.label === 'not_supported') j.dangerous.push(c.text);
+    }
+    for (const j of touched) {
+      const seen = new Set(j.docs.map((d) => d.toLowerCase()));
+      for (const d of pairDocs) {
+        if (!seen.has(d.toLowerCase())) { seen.add(d.toLowerCase()); j.docs.push(d); }
+      }
     }
   }
   return out;
