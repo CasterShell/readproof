@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { makeDemo, MAIN_MODEL, CHECK_MODEL } from '../fixtures/make-demo.mjs';
 import { buildTrace } from '../src/adapters/claude-code.js';
@@ -15,6 +16,9 @@ import { loadSession, loadDoc } from '../src/node/load.js';
 import { toHtml } from '../src/node/html.js';
 import { runJudge, resolveCommand } from '../src/node/judge.js';
 
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+const fakeJudge = path.join(root, 'fixtures', 'fake-judge.mjs');
+const cli = path.join(root, 'bin', 'readproof.mjs');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'readproof-test-'));
 const demo = makeDemo(dir);
 test.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -159,7 +163,7 @@ test('judge: only open statements are sent, code verdicts survive, and "read or 
   const { prompt, ids } = judgePrompt(report.claims, report.documents);
   assert.equal(ids.length, 3);
   assert.ok(!prompt.split('=== STATEMENTS ===')[1].includes('repaint'));
-  const r = spawnSync(process.execPath, ['fixtures/fake-judge.mjs'], { input: prompt, encoding: 'utf8' });
+  const r = spawnSync(process.execPath, [fakeJudge], { input: prompt, encoding: 'utf8' });
   applyJudge(report.claims, report.documents, parseJudgeReply(r.stdout), 'fake');
   report.judge = 'fake'; summarize(report);
   assert.equal(claim(report, /notice period is 60/).verdict, 'supported');
@@ -257,14 +261,63 @@ test('pdf: page ranges give page coverage; page count estimate works on a simple
 
 test('cli: writes the page and prints the four sentences; a judge from a config file is used', () => {
   const cfg = path.join(dir, 'cfg.json');
-  fs.writeFileSync(cfg, JSON.stringify({ judges: [{ name: 'fake', cmd: [process.execPath, path.resolve('fixtures/fake-judge.mjs')] }] }));
+  fs.writeFileSync(cfg, JSON.stringify({ judges: [{ name: 'fake', cmd: [process.execPath, fakeJudge] }] }));
   const out = path.join(dir, 'r.html'), json = path.join(dir, 'r.json');
-  const r = spawnSync(process.execPath, ['bin/readproof.mjs', 'report', demo.session, '--doc', demo.lease, '--judge', 'fake', '--config', cfg, '--out', out, '--json', json], { encoding: 'utf8' });
+  const r = spawnSync(process.execPath, [cli, 'report', demo.session, '--doc', demo.lease, '--judge', 'fake', '--config', cfg, '--out', out, '--json', json], { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /read 41% of lease\.md/);
   assert.match(r.stdout, /2 of 7 statements are not supported/);
   assert.ok(fs.statSync(out).size > 5000);
   assert.equal(JSON.parse(fs.readFileSync(json, 'utf8')).judge, 'fake');
-  const bad = spawnSync(process.execPath, ['bin/readproof.mjs', 'report', 'nope.jsonl'], { encoding: 'utf8' });
+  const bad = spawnSync(process.execPath, [cli, 'report', path.join(dir, 'nope.jsonl')], { encoding: 'utf8' });
   assert.equal(bad.status, 2);
+});
+
+const walkFiles = (base, skipDir) => {
+  const out = [];
+  for (const entry of fs.readdirSync(base, { withFileTypes: true })) {
+    const full = path.join(base, entry.name);
+    if (entry.isDirectory()) {
+      if (skipDir && path.resolve(full) === path.resolve(skipDir)) continue;
+      out.push(...walkFiles(full, skipDir));
+    } else {
+      out.push(full);
+    }
+  }
+  return out;
+};
+
+test('ci: workflow runs node --test on Windows and Linux for Node 22 and 24 with no install or secrets', () => {
+  const wf = path.join(root, '.github', 'workflows', 'test.yml');
+  assert.ok(fs.existsSync(wf), '.github/workflows/test.yml must exist');
+  const code = fs.readFileSync(wf, 'utf8').replace(/#.*$/gm, '');
+  assert.match(code, /^on:\s*[\s\S]*?\bpush\b/m, 'triggers on push');
+  assert.match(code, /^on:\s*[\s\S]*?\bpull_request\b/m, 'triggers on pull_request');
+  assert.match(code, /\bubuntu-latest\b/, 'runs on Linux');
+  assert.match(code, /\bwindows-latest\b/, 'runs on Windows');
+  assert.match(code, /\b22\b/, 'tests Node 22');
+  assert.match(code, /\b24\b/, 'tests current LTS (Node 24)');
+  assert.match(code, /\bnode --test\b/, 'runs node --test');
+  assert.doesNotMatch(code, /\bnpm\s+(install|ci|i)\b/, 'needs no install step');
+  assert.doesNotMatch(code, /\bsecrets\./, 'uses no secrets');
+  assert.match(code, /contents:\s*read/, 'uses read-only contents permission');
+});
+
+test('contracts: browser modules import nothing from Node and never use innerHTML', () => {
+  const browserFiles = walkFiles(path.join(root, 'src'), path.join(root, 'src', 'node'))
+    .filter((f) => /\.(?:m?js)$/.test(f));
+  assert.ok(browserFiles.length > 0);
+  for (const f of browserFiles) {
+    const text = fs.readFileSync(f, 'utf8');
+    assert.doesNotMatch(text, /(?:\bfrom|\bimport|\brequire)\s*\(?\s*['"]node:/, `${path.relative(root, f)} must not import from node:*`);
+  }
+  const uiFiles = [
+    ...walkFiles(path.join(root, 'src', 'render')),
+    ...walkFiles(path.join(root, 'web')),
+  ].filter((f) => /\.(?:m?js|html)$/.test(f));
+  assert.ok(uiFiles.length > 0);
+  for (const f of uiFiles) {
+    const text = fs.readFileSync(f, 'utf8');
+    assert.doesNotMatch(text, /\.innerHTML\b/, `${path.relative(root, f)} must not use .innerHTML`);
+  }
 });
