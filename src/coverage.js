@@ -34,10 +34,41 @@ function runs(states) {
   return out;
 }
 
-const matches = (docPath, readPath) => {
-  const d = normPath(docPath), r = normPath(readPath);
-  return d === r || r.endsWith('/' + d) || d.endsWith('/' + r) || baseName(d) === baseName(r);
-};
+const cleanPath = (p) => normPath(p).replace(/^(?:\.\/)+/, '');
+const isAbsolute = (p) => /^(?:[a-z]:)?\//.test(p) || p.startsWith('~');
+
+/**
+ * How well two paths name the same file: 3 exact, 2 one ends with the other's folders and name,
+ * 1 same file name only (the folders are unknown or differ), 0 not the same file.
+ * A relative path with a folder in it ("docs/README.md") says where the file is, so another folder never matches it.
+ */
+export function pathMatch(a, b) {
+  const x = cleanPath(a), y = cleanPath(b);
+  if (!x || !y) return 0;
+  if (x === y) return 3;
+  const [short, long] = x.length <= y.length ? [x, y] : [y, x];
+  if (short.includes('/') && long.endsWith('/' + short)) return 2;
+  if (baseName(x) !== baseName(y)) return 0;
+  const pinned = (p, other) => !isAbsolute(p) && p.includes('/') && other.includes('/');
+  return pinned(x, y) || pinned(y, x) ? 0 : 1;
+}
+
+/** Pick, for each wanted document, the recorded files that are it. A file name alone only counts when it is unambiguous. */
+function matchDocs(docs, records) {
+  const sameName = (d) => docs.filter((o) => baseName(cleanPath(o.path)) === baseName(cleanPath(d.path))).length;
+  return docs.map((doc) => {
+    const scored = records.map((r) => ({ r, tier: pathMatch(doc.path, r.path) })).filter((x) => x.tier);
+    const strong = scored.filter((x) => x.tier >= 2).map((x) => x.r);
+    if (strong.length) return { doc, recs: strong, notes: [] };
+    const weak = scored.map((x) => x.r);
+    if (!weak.length) return { doc, recs: [], notes: [] };
+    const name = baseName(doc.path);
+    if (sameName(doc) > 1) return { doc, recs: [], notes: [`More than one document is named ${name}, so a read of a file with that name alone was not counted. Give each document its full path.`] };
+    if (weak.length > 1) return { doc, recs: [], notes: [`The session read more than one file named ${name} (${weak.map((r) => r.path).join(', ')}), so none was counted for this document.`] };
+    const placed = cleanPath(doc.path).includes('/');
+    return { doc, recs: weak, notes: placed ? [`Matched to ${weak[0].path} by file name only: the session read it from a different folder than ${doc.path}.`] : [] };
+  });
+}
 
 /**
  * docs = [{ path, text?, pages? }] the documents the person cares about (optional).
@@ -69,14 +100,14 @@ export function coverage(trace, docs = []) {
   }
 
   const wanted = docs.length
-    ? docs.map((d) => ({ doc: d, recs: [...found.values()].filter((f) => matches(d.path, f.path)) }))
-    : [...found.values()].filter((f) => f.reads.length).map((f) => ({ doc: { path: f.path }, recs: [f] }));
+    ? matchDocs(docs, [...found.values()])
+    : [...found.values()].filter((f) => f.reads.length).map((f) => ({ doc: { path: f.path }, recs: [f], notes: [] }));
 
-  return wanted.map(({ doc, recs }) => {
+  return wanted.map(({ doc, recs, notes: matchNotes }) => {
     const reads = recs.flatMap((r) => r.reads).sort((a, b) => (a.at < b.at ? -1 : 1));
     const hits = recs.flatMap((r) => r.hits);
     const out = { path: recs[0]?.path || doc.path, name: baseName(doc.path), provided: doc.text != null || doc.pages != null || doc.pageCount != null,
-      notes: doc.note ? [doc.note] : [], reads: [] };
+      notes: [...(doc.note ? [doc.note] : []), ...matchNotes], reads: [] };
 
     if (/\.pdf$/i.test(doc.path) || reads.some((r) => r.pdf)) {
       out.reads = reads.map((r) => ({ span: r.span, at: r.at, model: r.model, thread: r.thread, state: r.state,

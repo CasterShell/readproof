@@ -2170,3 +2170,190 @@ test('calibration fixture: labels match the invented statements and the document
   assert.ok(cal.claude.agree <= cal.claude.total);
   assert.ok(cal.claude.dangerous.length <= cal.claude.notSupported);
 });
+
+// ---- PR B: core epistemic integrity (quotes, refs, path matching, compaction, tables) ----
+
+const textDoc = (name, lines, state = 'read') => ({ kind: 'text', unit: 'line', name, total: lines.length, lines,
+  ranges: [{ from: 1, to: lines.length, state }] });
+
+test('claims: a quote in a script other than Latin is never passed because it normalises to nothing', () => {
+  const docs = [textDoc('a.md', ['The tenant pays rent monthly.', 'Арендатор платит аренду каждый месяц вовремя.', '租户必须每月按时支付房租并保持房屋清洁整齐。'])];
+  const invented = [
+    'It says "这是一个完全虚构的引文内容并不存在于文件里面的任何位置".',
+    'It says "Арендатор обязан красить все стены каждый год без исключений".',
+    'It says "ΑΥΤΌ ΕΊΝΑΙ ΜΙΑ ΕΠΙΝΟΗΜΈΝΗ ΠΑΡΆΘΕΣΗ ΠΟΥ ΔΕΝ ΥΠΆΡΧΕΙ ΠΟΥΘΕΝΆ".',
+    'It says "هذا اقتباس مختلق تماما وغير موجود في الوثيقة على الإطلاق".',
+  ];
+  for (const t of invented) assert.equal(codeCheck(t, docs).verdict, 'not_supported', t);
+  const real = codeCheck('It says "Арендатор платит аренду каждый месяц вовремя."', docs);
+  assert.equal(real.verdict, 'supported');
+  assert.deepEqual(real.evidence, { doc: 'a.md', from: 2, to: 2 });
+  assert.equal(codeCheck('It says "租户必须每月按时支付房租并保持房屋清洁整齐。"', docs).verdict, 'supported');
+  // a quote with no letters or digits at all cannot be compared, so it can never pass
+  assert.notEqual(codeCheck('It says "★★★★★★★★★★★★★★★★★★★★★★★★".', docs).verdict, 'supported');
+});
+
+test('claims: a real quote cannot carry an extra assertion or an invented number past the checks', async () => {
+  const doc = leaseDoc();
+  const lines = doc.text.split('\n');
+  const trace = makeSession([
+    { tool: 'Read', input: { file_path: doc.path, limit: 120 }, output: lines.slice(0, 120).map((l, i) => `${i + 1}\t${l}`).join('\n'),
+      toolUseResult: { type: 'text', file: { filePath: doc.path, content: lines.slice(0, 120).join('\n'), numLines: 120, startLine: 1, totalLines: 290 } } },
+    { say: [
+      '- The lease states: "Either party may end this lease with 60 days written notice."',
+      '- "Either party may end this lease with 60 days written notice" so the security deposit is $50,000.',
+      '- "Either party may end this lease with 60 days written notice" which means the tenant can leave without paying anything.',
+      '- The lease says "The landlord may end the lease early with 14 days notice if rent is two months late." and the fee is 999 EUR.',
+    ].join('\n') },
+  ]);
+  const report = buildReport({ trace, docs: [doc] });
+  const pure = claim(report, /^The lease states/);
+  assert.equal(pure.verdict, 'supported'); assert.equal(pure.decidedBy, 'code');
+
+  const number = claim(report, /50,000/);
+  assert.equal(number.decidedBy, null, 'code must not settle a sentence with more in it than the quote');
+  assert.equal(number.verdict, 'not_checked');
+  assert.ok(number.flags.some((f) => /50000/.test(f)), 'the invented number is still flagged');
+  assert.ok(number.flags.some((f) => /quoted words are in lease\.md at line 40/.test(f)), 'the verified quote stays on record');
+
+  const extra = claim(report, /leave without paying/);
+  assert.equal(extra.decidedBy, null); assert.equal(extra.verdict, 'not_checked');
+
+  const unread = claim(report, /fee is 999/);
+  assert.equal(unread.verdict, 'supported_unread'); assert.equal(unread.decidedBy, 'code');
+  assert.ok(unread.flags.some((f) => /999/.test(f)));
+
+  const { prompt, ids } = judgePrompt(report.claims, report.documents);
+  assert.ok(ids.includes(number.id) && ids.includes(extra.id), 'the rest of the sentence goes to the judge');
+  assert.ok(!ids.includes(pure.id));
+  assert.ok(prompt.split('=== STATEMENTS ===')[1].includes('50,000'));
+});
+
+test('claims: every line or page reference is checked, and one that is out of range is not supported', async () => {
+  const { report } = await fresh();
+  const two = codeCheck('Lines 1–10 and lines 265–275 of lease.md cover notice.', report.documents);
+  assert.equal(two.verdict, 'unread_part');
+  assert.deepEqual(two.evidence, { doc: 'lease.md', from: 265, to: 275 });
+  assert.equal(codeCheck('Lines 1–10 and lines 20–30 of lease.md cover notice.', report.documents).verdict, null);
+
+  const beyond = codeCheck('Line 400 of lease.md sets the rent.', report.documents);
+  assert.equal(beyond.verdict, 'not_supported'); assert.equal(beyond.decidedBy, 'code');
+  assert.match(beyond.reason, /290 lines/);
+  assert.equal(codeCheck('Lines 30–10 of lease.md cover notice.', report.documents).verdict, 'not_supported');
+  assert.equal(codeCheck('Line 0 of lease.md sets the rent.', report.documents).verdict, 'not_supported');
+
+  const pdf = { kind: 'pdf', unit: 'page', name: 'contract.pdf', total: 10, lines: Array.from({ length: 10 }, (_, i) => `Page ${i + 1} text.`),
+    ranges: [{ from: 1, to: 10, state: 'read' }] };
+  const gone = codeCheck('Page 99 of the contract sets the rent.', [pdf]);
+  assert.equal(gone.verdict, 'not_supported'); assert.match(gone.reason, /10 pages/);
+  assert.equal(codeCheck('Page 7 of the contract sets the rent.', [pdf]).verdict, null);
+});
+
+test('judge: with no document text there is nothing to send, and a citation is only taken for a document the judge could see', () => {
+  const pdfOnly = [{ kind: 'pdf', unit: 'page', name: 'c.pdf', total: 3, lines: null, ranges: [{ from: 1, to: 3, state: 'read' }] }];
+  const open = () => [{ id: 'c1', text: 'The contract sets a fee of two months of rent.', decidedBy: null, verdict: 'not_checked' }];
+  const none = judgePrompt(open(), pdfOnly);
+  assert.deepEqual(none.ids, []); assert.equal(none.prompt, '');
+  const claims = open();
+  applyJudge(claims, pdfOnly, [{ id: 'c1', verdict: 'supported', reason: 'x', doc: 'c.pdf', from: 1, to: 1 }], 'j');
+  assert.equal(claims[0].verdict, 'cant_tell', 'a PDF the judge never saw cannot back a pass');
+
+  const docs = [textDoc('a.md', ['one line here', null, 'three lines here', 'four lines here'])];
+  for (const [from, to] of [[1.5, 2], [1, 1.5], [2, 2], ['x', 3], [null, null]]) {
+    const c = open();
+    applyJudge(c, docs, [{ id: 'c1', verdict: 'supported', reason: 'x', doc: 'a.md', from, to }], 'j');
+    assert.equal(c[0].verdict, 'cant_tell', JSON.stringify([from, to]));
+  }
+  const ok = open();
+  applyJudge(ok, docs, [{ id: 'c1', verdict: 'supported', reason: 'x', doc: 'a.md', from: 3, to: 4 }], 'j');
+  assert.equal(ok[0].verdict, 'supported');
+
+  // and the report says why nothing was judged
+  const row = (o) => JSON.stringify({ sessionId: 's', ...o });
+  const trace = buildTrace([{ path: 's.jsonl', text: row({ type: 'assistant', timestamp: '2026-01-01T00:00:01Z', message: { role: 'assistant', model: 'm', content: [{ type: 'text', text: 'The contract sets a fee of two months of rent.' }] } }) }]);
+  const report = buildReport({ trace, docs: [{ path: 'c.pdf', pages: 3 }] });
+  assert.deepEqual(judgePrompt(report.claims, report.documents).ids, []);
+  report.judge = 'j'; summarize(report);
+  assert.ok(report.notChecked.some((n) => /judge could not check 1 statement/.test(n)));
+  assert.doesNotMatch(report.summary.said, /no judge model was run/);
+});
+
+const readSession = (files) => makeSession(files.map(({ path: p, text }) => {
+  const rows = text.split('\n');
+  return { tool: 'Read', input: { file_path: p }, output: rows.map((l, i) => `${i + 1}\t${l}`).join('\n'),
+    toolUseResult: { type: 'text', file: { filePath: p, content: text, numLines: rows.length, startLine: 1, totalLines: rows.length } } };
+}));
+const fiveLines = 'a\nb\nc\nd\ne';
+
+test('coverage: a file with the same name in another folder does not count as the document', () => {
+  const trace = readSession([{ path: '/work/other/README.md', text: fiveLines }]);
+  const [d] = coverage(trace, [{ path: 'docs/README.md', text: fiveLines }]);
+  assert.equal(d.reads.length, 0); assert.equal(d.pctMain, 0);
+  assert.equal(d.path, 'docs/README.md');
+
+  const [hit] = coverage(readSession([{ path: '/work/docs/README.md', text: fiveLines }]), [{ path: 'docs/README.md', text: fiveLines }]);
+  assert.equal(hit.pctMain, 100);
+  const [win] = coverage(readSession([{ path: 'C:\\work\\docs\\README.md', text: fiveLines }]), [{ path: 'DOCS/readme.md', text: fiveLines }]);
+  assert.equal(win.pctMain, 100);
+});
+
+test('coverage: two documents with one file name are not both credited with one read', () => {
+  const trace = readSession([{ path: '/a/lease.md', text: fiveLines }]);
+  const [first, second] = coverage(trace, [{ path: '/a/lease.md', text: fiveLines }, { path: '/b/lease.md', text: fiveLines }]);
+  assert.equal(first.pctMain, 100);
+  assert.equal(second.pctMain, 0); assert.equal(second.reads.length, 0);
+  const [x, y] = coverage(trace, [{ path: '/b/lease.md', text: fiveLines }, { path: '/c/lease.md', text: fiveLines }]);
+  assert.equal(x.reads.length, 0, 'a shared file name alone is ambiguous between two documents'); assert.equal(y.reads.length, 0);
+});
+
+test('coverage: a unique file name still matches a document kept in another place, and says so', () => {
+  const trace = readSession([{ path: 'C:/work/lease/lease.md', text: fiveLines }]);
+  const [d] = coverage(trace, [{ path: '/home/me/lease.md', text: fiveLines }]);
+  assert.equal(d.pctMain, 100);
+  assert.ok(d.notes.some((n) => /file name only/.test(n) && /C:\/work\/lease\/lease\.md/.test(n)));
+  const [bare] = coverage(trace, [{ path: 'lease.md', text: fiveLines }]);
+  assert.equal(bare.pctMain, 100);
+  const [exact] = coverage(trace, [{ path: 'C:\\work\\lease\\lease.md', text: fiveLines }]);
+  assert.equal(exact.pctMain, 100); assert.ok(!exact.notes.some((n) => /file name only/.test(n)));
+
+  const two = readSession([{ path: '/a/README.md', text: fiveLines }, { path: '/b/README.md', text: fiveLines }]);
+  const [amb] = coverage(two, [{ path: 'README.md', text: fiveLines }]);
+  assert.equal(amb.reads.length, 0);
+  assert.ok(amb.notes.some((n) => /more than one file named README\.md/.test(n)));
+});
+
+test('adapter: a compaction logged as a boundary plus a summary is one compaction', () => {
+  const row = (o) => JSON.stringify({ sessionId: 's', ...o });
+  const boundary = (t) => row({ type: 'system', subtype: 'compact_boundary', timestamp: t });
+  const summary = (t) => row({ type: 'user', isCompactSummary: true, timestamp: t, message: { role: 'user', content: [{ type: 'text', text: 'This session is being continued. Summary: ...' }] } });
+  const user = (t, text) => row({ type: 'user', timestamp: t, message: { role: 'user', content: text } });
+  const count = (...rows) => buildTrace([{ path: 's.jsonl', text: rows.join('\n') }]).threads[0].spans.filter((s) => s.kind === 'compaction').length;
+  assert.equal(count(user('2026-01-01T00:00:00Z', 'hello there'), boundary('2026-01-01T00:00:01Z'), summary('2026-01-01T00:00:02Z')), 1);
+  assert.equal(count(user('2026-01-01T00:00:00Z', 'hello there'), summary('2026-01-01T00:00:01Z'), boundary('2026-01-01T00:00:02Z')), 1);
+  assert.equal(count(user('2026-01-01T00:00:00Z', 'hello there'), boundary('2026-01-01T00:00:01Z'), summary('2026-01-01T00:00:02Z'),
+    user('2026-01-01T00:00:03Z', 'carry on please'), boundary('2026-01-01T00:00:04Z'), summary('2026-01-01T00:00:05Z')), 2);
+  assert.equal(count(user('2026-01-01T00:00:00Z', 'hello there'), boundary('2026-01-01T00:00:01Z')), 1);
+  assert.equal(count(user('2026-01-01T00:00:00Z', 'hello there'), summary('2026-01-01T00:00:01Z')), 1);
+  const trace = buildTrace([{ path: 's.jsonl', text: [boundary('2026-01-01T00:00:01Z'), summary('2026-01-01T00:00:02Z')].join('\n') }]);
+  assert.equal(trace.threads[0].spans.length, 1);
+});
+
+test('claims: Markdown table rows are not checked, and the report says how many were skipped', () => {
+  const table = ['| Item | Fee |', '|------|-----|', '| Late fee | 35 EUR |', '| Cleaning | 180 EUR |'].join('\n');
+  const answer = `The lease sets two fees in the table below.\n${table}\nThe notice period is 60 days for either party.`;
+  const trace = makeSession([{ say: answer }]);
+  const report = buildReport({ trace, docs: [leaseDoc()] });
+  assert.equal(report.claims.length, 2);
+  assert.equal(report.stats.tableRowsSkipped, 3);
+  assert.ok(report.notChecked.some((n) => /3 table rows/.test(n)));
+  const none = buildReport({ trace: makeSession([{ say: 'The notice period is 60 days for either party.' }]), docs: [leaseDoc()] });
+  assert.equal(none.stats.tableRowsSkipped, 0);
+  assert.ok(!none.notChecked.some((n) => /table row/.test(n)));
+
+  const inFile = makeSession([{ tool: 'Write', input: { file_path: 'C:/work/lease/summary.md', content: `# Summary\n${table}\n` }, output: 'File created successfully.' }, { say: 'Done.' }]);
+  const fileReport = buildReport({ trace: inFile, docs: [leaseDoc()] });
+  assert.equal(fileReport.stats.tableRowsSkipped, 3);
+  assert.ok(fileReport.notChecked.some((n) => /3 table rows/.test(n)));
+  // a table inside a code block was never going to be checked and is not counted
+  assert.equal(buildReport({ trace: makeSession([{ say: '```\n| a | b |\n```\nThe notice period is 60 days for either party.' }]), docs: [leaseDoc()] }).stats.tableRowsSkipped, 0);
+});
