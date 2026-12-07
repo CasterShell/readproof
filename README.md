@@ -37,6 +37,12 @@ This writes an invented session to `demo/` and a report to `demo/report.html`. O
 Today readproof reads [Claude Code](https://claude.com/claude-code) sessions, which are kept under `~/.claude/projects/<project>/<session id>.jsonl`.
 
 ```
+npx readproof report <session.jsonl> --doc <the document> --out report.html
+```
+
+Or, from a local copy of this repository:
+
+```
 node bin/readproof.mjs report <session.jsonl> --doc <the document> --out report.html
 ```
 
@@ -73,11 +79,13 @@ A judge is a command that takes a prompt and prints an answer. Copy `readproof.e
 A judge is another model and can be wrong. Before you trust one:
 
 ```
-node bin/readproof.mjs labels report.json --out labels.json
+npx readproof labels report.json --out labels.json
 # mark each statement yourself, before looking at the judge's answers
-node bin/readproof.mjs agreement report.json labels.json --out calibration.json
-node bin/readproof.mjs report <session> --doc <doc> --judge claude --calibration calibration.json
+npx readproof agreement report.json labels.json --out calibration.json
+npx readproof report <session> --doc <doc> --judge claude --calibration calibration.json
 ```
+
+(From a local checkout, replace `npx readproof` with `node bin/readproof.mjs`.)
 
 The report then states how often the judge agreed with a person, and how often it passed something the person failed. Without this, the report says the judge's error rate is unknown.
 

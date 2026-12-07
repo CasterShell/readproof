@@ -5,7 +5,30 @@
   "type": "module",
   "license": "MIT",
   "bin": { "readproof": "bin/readproof.mjs" },
+  "files": [
+    "bin/readproof.mjs",
+    "src/",
+    "readproof.example.json"
+  ],
   "engines": { "node": ">=22" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/CasterShell/readproof.git"
+  },
+  "homepage": "https://github.com/CasterShell/readproof#readme",
+  "bugs": {
+    "url": "https://github.com/CasterShell/readproof/issues"
+  },
+  "keywords": [
+    "claude-code",
+    "ai",
+    "llm",
+    "audit",
+    "trace",
+    "eval",
+    "verification",
+    "hallucination"
+  ],
   "scripts": {
     "test": "node --test",
     "demo": "node fixtures/make-demo.mjs demo && node bin/readproof.mjs report demo/11111111-2222-4333-8444-555555555555.jsonl --doc demo/lease.md --out demo/report.html --json demo/report.json --title \"Lease summary (invented demo)\""
