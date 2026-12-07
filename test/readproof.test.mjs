@@ -228,7 +228,7 @@ test('judge runner: the prompt never reaches a shell, and unsafe arguments are r
     // Running a non-shim .cmd via stdin must not emit Node 24's [DEP0190] deprecation warning.
     const check = spawnSync(process.execPath, ['-e',
       `import { runJudge } from './src/node/judge.js'; const r = runJudge({ name: 'j', cmd: [${JSON.stringify(shim)}, '--tools', '', 'a & b | c'] }, 'hello'); if (!r.ok) process.exit(1);`],
-      { encoding: 'utf8' });
+      { cwd: root, encoding: 'utf8' });
     assert.equal(check.status, 0, check.stderr);
     assert.doesNotMatch(check.stderr, /DEP0190/);
   }
@@ -342,7 +342,7 @@ test('judge runner: a command is looked up on PATH only, never in the folder rea
 });
 
 test('example config: codex and gemini send the prompt on stdin, and claude-strong matches built-in isolation flags', () => {
-  const example = JSON.parse(fs.readFileSync(path.resolve('readproof.example.json'), 'utf8'));
+  const example = JSON.parse(fs.readFileSync(path.join(root, 'readproof.example.json'), 'utf8'));
   const byName = new Map(example.judges.map((j) => [j.name, j]));
   for (const name of ['codex', 'gemini']) {
     const j = byName.get(name);
