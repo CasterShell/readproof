@@ -91,10 +91,18 @@ if (cmd === 'report') {
   if (!pos.length || pos.length % 2) fail('agreement needs pairs: <report.json> <labels.json>');
   const pairs = [];
   for (let i = 0; i < pos.length; i += 2) pairs.push({ report: readJson(pos[i]), labels: readJson(pos[i + 1]) });
-  const res = agreement(pairs);
+  let res;
+  try {
+    res = agreement(pairs, { warn: (m) => console.error(`readproof: ${m}`) });
+  } catch (e) {
+    fail(e.message);
+  }
   if (!Object.keys(res).length) console.log('No statement has both a judge answer and a label.');
   for (const [name, j] of Object.entries(res)) {
-    console.log(`${name}: agreed with the person on ${j.agree} of ${j.total}`);
+    const where = j.docs?.length ? ` on ${j.docs.join(', ')}` : '';
+    const when = j.date ? ` (${j.date})` : '';
+    const failed = Number.isInteger(j.notSupported) ? `; passed ${j.dangerous.length} of ${j.notSupported} failed by the person` : '';
+    console.log(`${name}: agreed with the person on ${j.agree} of ${j.total}${where}${when}${failed}`);
     for (const t of j.dangerous) console.log(`  judge passed, person failed: ${t}`);
   }
   if (opt.out) write(opt.out, JSON.stringify(res, null, 1));

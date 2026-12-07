@@ -209,14 +209,110 @@ test('judge runner: a command is looked up on PATH only, never in the folder rea
   assert.equal(runJudge({ cmd: ['readproof-no-such-judge'] }, 'p').ok, false);
 });
 
-test('agreement: counts matches and names the dangerous kind', async () => {
+test('agreement: counts matches, human notSupported, provenance (docs + date), and names the dangerous kind', async () => {
   const { report } = await fresh();
   applyJudge(report.claims, report.documents, report.claims.map((c) => ({ id: c.id, verdict: 'supported', reason: 'r', doc: 'lease.md', from: 40, to: 40 })), 'easy');
   const labels = labelsTemplate(report);
   assert.ok(labels.labels.every((l) => !('verdict' in l)));
   for (const l of labels.labels) l.label = /Pets/.test(l.text) ? 'not_supported' : /notice period/.test(l.text) ? 'supported' : '';
-  const a = agreement([{ report, labels }]);
-  assert.equal(a.easy.total, 2); assert.equal(a.easy.agree, 1); assert.equal(a.easy.dangerous.length, 1);
+  const a = agreement([{ report, labels }], { date: '2026-12-06' });
+  assert.equal(a.easy.total, 2);
+  assert.equal(a.easy.agree, 1);
+  assert.equal(a.easy.notSupported, 1);
+  assert.equal(a.easy.dangerous.length, 1);
+  assert.deepEqual(a.easy.docs, ['lease.md']);
+  assert.equal(a.easy.date, '2026-12-06');
+
+  // Multiple pairs deduplicate docs and accumulate counts
+  const a2 = agreement([{ report, labels }, { report, labels }], { date: '2026-12-07T10:00:00Z' });
+  assert.equal(a2.easy.total, 4);
+  assert.equal(a2.easy.notSupported, 2);
+  assert.deepEqual(a2.easy.docs, ['lease.md']);
+  assert.equal(a2.easy.date, '2026-12-07');
+});
+
+test('agreement: rejects invalid label strings and warns/ignores mismatched id vs text', async () => {
+  const { report } = await fresh();
+  applyJudge(report.claims, report.documents, report.claims.map((c) => ({ id: c.id, verdict: 'supported', reason: 'r', doc: 'lease.md', from: 40, to: 40 })), 'easy');
+
+  const badLabels = labelsTemplate(report);
+  badLabels.labels.find((l) => /Pets/.test(l.text)).label = 'unsupported';
+  assert.throws(() => agreement([{ report, labels: badLabels }], { date: '2026-12-06' }), /Invalid label.*unsupported/);
+
+  const wrongCase = labelsTemplate(report);
+  wrongCase.labels.find((l) => /Pets/.test(l.text)).label = 'Supported';
+  assert.throws(() => agreement([{ report, labels: wrongCase }], { date: '2026-12-06' }), /Invalid label.*Supported/);
+
+  const mismatched = labelsTemplate(report);
+  const pets = mismatched.labels.find((l) => /Pets/.test(l.text));
+  const notice = mismatched.labels.find((l) => /notice period/.test(l.text));
+  pets.label = 'not_supported';
+  pets.text = 'A completely different statement from another report.';
+  notice.label = 'supported';
+  const warnings = [];
+  const res = agreement([{ report, labels: mismatched }], { date: '2026-12-06', warn: (m) => warnings.push(m) });
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], new RegExp(pets.id));
+  assert.equal(res.easy.total, 1, 'mismatched statement is ignored');
+  assert.equal(res.easy.agree, 1);
+  assert.equal(res.easy.notSupported, 0);
+  assert.equal(res.easy.dangerous.length, 0);
+});
+
+test('calibration provenance: report names measured docs and date, flags different docs, and loads legacy files', async () => {
+  const { report } = await fresh();
+  report.judge = 'claude';
+
+  // 1. Matching document (case-insensitive basename match)
+  report.calibration = {
+    claude: { agree: 10, total: 12, notSupported: 5, dangerous: [], docs: ['C:/docs/LEASE.MD'], date: '2026-12-06' },
+  };
+  summarize(report);
+  const sameLine = report.notChecked.find((n) => /The judge \(claude\) agreed/.test(n));
+  assert.ok(sameLine, 'expected calibration line in notChecked');
+  assert.match(sameLine, /10 of 12 labelled statements/);
+  assert.match(sameLine, /passed 0 of 5 that the person failed/);
+  assert.match(sameLine, /LEASE\.MD \(2026-12-06\)/);
+  assert.doesNotMatch(sameLine, /different document|other documents|not part of/);
+
+  // 2. Different document (lease.md report with committed cleaning-agreement.md calibration fixture)
+  const fixtureCal = JSON.parse(fs.readFileSync('fixtures/calibration/calibration.json', 'utf8'));
+  assert.deepEqual(fixtureCal.claude.docs, ['cleaning-agreement.md']);
+  assert.equal(fixtureCal.claude.date, '2026-12-06');
+  assert.equal(fixtureCal.claude.notSupported, 11);
+  report.calibration = fixtureCal;
+  summarize(report);
+  const diffLine = report.notChecked.find((n) => /The judge \(claude\) agreed/.test(n));
+  assert.match(diffLine, /22 of 24 labelled statements/);
+  assert.match(diffLine, /passed 0 of 11 that the person failed/);
+  assert.match(diffLine, /cleaning-agreement\.md \(2026-12-06\)/);
+  assert.match(diffLine, /different document than the one in this report/);
+
+  // 3. Partial overlap (report has lease.md + addendum.md, calibration only has lease.md)
+  report.documents.push({ ...report.documents[0], name: 'addendum.md', path: 'addendum.md' });
+  report.calibration = {
+    claude: { agree: 10, total: 12, notSupported: 5, dangerous: ['bad claim'], docs: ['lease.md'], date: '2026-12-06' },
+  };
+  summarize(report);
+  const partialLine = report.notChecked.find((n) => /The judge \(claude\) agreed/.test(n));
+  assert.match(partialLine, /passed 1 of 5 that the person failed/);
+  assert.match(partialLine, /addendum\.md in this report was not part of those labels/);
+
+  // 4. Legacy calibration file without docs, date, or notSupported
+  report.calibration = { claude: { agree: 22, total: 24, dangerous: [] } };
+  summarize(report);
+  const legacyLine = report.notChecked.find((n) => /The judge \(claude\) agreed/.test(n));
+  assert.match(legacyLine, /22 of 24 labelled statements/);
+  assert.match(legacyLine, /which documents were labelled was not recorded/i);
+});
+
+test('schema: report.schema.json documents calibration provenance fields', () => {
+  const schema = JSON.parse(fs.readFileSync('schema/report.schema.json', 'utf8'));
+  const calProps = schema.properties.calibration?.additionalProperties?.properties;
+  assert.ok(calProps, 'calibration additionalProperties.properties must be defined');
+  for (const k of ['agree', 'total', 'notSupported', 'dangerous', 'docs', 'date']) {
+    assert.ok(calProps[k], `schema missing calibration.${k}`);
+  }
 });
 
 test('handoffs: the other model\'s check is recorded, the rewrite after it is inferred', async () => {
@@ -267,4 +363,41 @@ test('cli: writes the page and prints the four sentences; a judge from a config 
   assert.equal(JSON.parse(fs.readFileSync(json, 'utf8')).judge, 'fake');
   const bad = spawnSync(process.execPath, ['bin/readproof.mjs', 'report', 'nope.jsonl'], { encoding: 'utf8' });
   assert.equal(bad.status, 2);
+});
+
+test('cli: agreement records provenance and rejects invalid labels; report uses --calibration', () => {
+  const cfg = path.join(dir, 'cfg2.json');
+  fs.writeFileSync(cfg, JSON.stringify({ judges: [{ name: 'fake', cmd: [process.execPath, path.resolve('fixtures/fake-judge.mjs')] }] }));
+  const rJson = path.join(dir, 'cal-r.json'), lJson = path.join(dir, 'cal-l.json'), cJson = path.join(dir, 'cal-c.json');
+  const rep = spawnSync(process.execPath, ['bin/readproof.mjs', 'report', demo.session, '--doc', demo.lease, '--judge', 'fake', '--config', cfg, '--out', path.join(dir, 'cal-r.html'), '--json', rJson], { encoding: 'utf8' });
+  assert.equal(rep.status, 0, rep.stderr);
+
+  const lab = spawnSync(process.execPath, ['bin/readproof.mjs', 'labels', rJson, '--out', lJson], { encoding: 'utf8' });
+  assert.equal(lab.status, 0, lab.stderr);
+  const labelsObj = JSON.parse(fs.readFileSync(lJson, 'utf8'));
+  for (const l of labelsObj.labels) l.label = /Pets/.test(l.text) ? 'not_supported' : /notice period/.test(l.text) ? 'supported' : '';
+  fs.writeFileSync(lJson, JSON.stringify(labelsObj));
+
+  const agr = spawnSync(process.execPath, ['bin/readproof.mjs', 'agreement', rJson, lJson, '--out', cJson], { encoding: 'utf8' });
+  assert.equal(agr.status, 0, agr.stderr);
+  assert.match(agr.stdout, /lease\.md/);
+  const cal = JSON.parse(fs.readFileSync(cJson, 'utf8'));
+  assert.deepEqual(cal.fake.docs, ['lease.md']);
+  assert.match(cal.fake.date, /^\d{4}-\d{2}-\d{2}$/);
+  assert.equal(cal.fake.notSupported, 1);
+
+  // Invalid label fails cleanly with exit code 2
+  const badLabels = path.join(dir, 'cal-bad.json');
+  labelsObj.labels.find((l) => /Pets/.test(l.text)).label = 'nope';
+  fs.writeFileSync(badLabels, JSON.stringify(labelsObj));
+  const badAgr = spawnSync(process.execPath, ['bin/readproof.mjs', 'agreement', rJson, badLabels], { encoding: 'utf8' });
+  assert.equal(badAgr.status, 2);
+  assert.match(badAgr.stderr, /Invalid label/);
+
+  // Passing --calibration to report surfaces provenance in report.notChecked
+  const r2Json = path.join(dir, 'cal-r2.json');
+  const rep2 = spawnSync(process.execPath, ['bin/readproof.mjs', 'report', demo.session, '--doc', demo.lease, '--judge', 'fake', '--config', cfg, '--calibration', cJson, '--out', path.join(dir, 'cal-r2.html'), '--json', r2Json], { encoding: 'utf8' });
+  assert.equal(rep2.status, 0, rep2.stderr);
+  const r2 = JSON.parse(fs.readFileSync(r2Json, 'utf8'));
+  assert.ok(r2.notChecked.some((n) => /Measured on lease\.md/.test(n)));
 });

@@ -45,6 +45,42 @@ export function buildReport({ trace, docs = [], generatedAt = '', title = '' }) 
   return summarize(report);
 }
 
+const docList = (names) => (names.length <= 2 ? names.join(' and ') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
+
+function calibrationSentence(judgeName, c, docs) {
+  const agree = c.agree ?? c.agreed ?? 0;
+  const dang = Array.isArray(c.dangerous) ? c.dangerous.length : 0;
+  let head = `The judge (${judgeName}) agreed with a person on ${agree} of ${c.total} labelled statements`;
+  if (Number.isInteger(c.notSupported)) {
+    head += c.notSupported === 0 && dang === 0
+      ? ' (none were failed by the person).'
+      : `, and passed ${dang} of ${c.notSupported} that the person failed.`;
+  } else {
+    head += dang ? `, and passed ${dang} that the person failed.` : ', and passed none that the person failed.';
+  }
+
+  const calDocs = Array.isArray(c.docs) ? c.docs.map((d) => baseName(d).trim()).filter(Boolean) : [];
+  const rawDate = c.date || c.measuredAt;
+  const date = typeof rawDate === 'string' && rawDate.trim() ? rawDate.trim().slice(0, 10) : '';
+  if (!calDocs.length) {
+    return `${head} ${date ? `Measured on ${date}; which documents were labelled was not recorded.` : 'Which documents were labelled was not recorded.'}`;
+  }
+
+  const measured = `Measured on ${docList(calDocs)}${date ? ` (${date})` : ''}`;
+  const repDocs = [...new Set(docs.map((d) => baseName(d.name || d.path).trim()).filter(Boolean))];
+  if (!repDocs.length) return `${head} ${measured}.`;
+
+  const calSet = new Set(calDocs.map((d) => d.toLowerCase()));
+  const missing = repDocs.filter((d) => !calSet.has(d.toLowerCase()));
+  if (!missing.length) return `${head} ${measured}.`;
+  if (missing.length === repDocs.length) {
+    const other = calDocs.length === 1 ? 'a different document' : 'other documents';
+    const target = repDocs.length === 1 ? 'the one in this report' : 'the ones in this report';
+    return `${head} ${measured}; those labels were made on ${other} than ${target}.`;
+  }
+  return `${head} ${measured}; ${docList(missing)} in this report ${missing.length === 1 ? 'was' : 'were'} not part of those labels.`;
+}
+
 /** (Re)write the four plain sentences and the list of what was not checked. Call again after a judge has run. */
 export function summarize(report) {
   const { documents: docs, claims, handoffs: hs } = report;
@@ -100,8 +136,7 @@ export function summarize(report) {
   if (!report.docsProvided) nc.push('No document was provided. Unread parts are shown as blank, and a quote missing from the read parts cannot be ruled out.');
   if (!report.judge && claims.some((c) => c.verdict === 'not_checked')) nc.push('No judge model was run. Only quotes and line or page references were checked, by code.');
   if (report.judge && !report.calibration?.[report.judge]) nc.push(`The judge (${report.judge}) has not been compared with a person's own labels, so its error rate is unknown. A judge is another model and can be wrong.`);
-  if (report.judge && report.calibration?.[report.judge]) { const c = report.calibration[report.judge];
-    nc.push(`The judge (${report.judge}) agreed with a person on ${c.agree} of ${c.total} labelled statements${c.dangerous?.length ? `, and passed ${c.dangerous.length} that the person failed` : ''}.`); }
+  if (report.judge && report.calibration?.[report.judge]) nc.push(calibrationSentence(report.judge, report.calibration[report.judge], docs));
   if (report.judgeCut) nc.push('The documents were too long to show the judge in full, so some statements were judged against the first part only.');
   nc.push('Only the final answer of each turn was checked, not what the model said along the way.');
   for (const t of report.stats.shellTouches || []) nc.push(`${plural(t.n, 'shell or web step')} mentioned ${t.name}. Reading done that way is not counted as coverage.`);

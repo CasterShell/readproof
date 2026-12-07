@@ -8,7 +8,23 @@
     "version": { "const": 1 },
     "generatedAt": { "type": "string" }, "title": { "type": "string" }, "harness": { "type": "string" },
     "readRanges": { "enum": ["exact", "estimated", "none"] },
-    "judge": { "type": ["string", "null"] }, "calibration": { "type": ["object", "null"] },
+    "judge": { "type": ["string", "null"] },
+    "calibration": {
+      "type": ["object", "null"],
+      "description": "judge name -> agreement figures against a person's own labels (older files may omit docs, date and notSupported)",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["agree", "total", "dangerous"],
+        "properties": {
+          "agree": { "type": "integer", "minimum": 0 },
+          "total": { "type": "integer", "minimum": 0 },
+          "notSupported": { "type": "integer", "minimum": 0, "description": "how many labelled statements the person marked not_supported" },
+          "dangerous": { "type": "array", "items": { "type": "string" } },
+          "docs": { "type": "array", "items": { "type": "string" }, "description": "document basenames the labels were made on" },
+          "date": { "type": "string", "description": "ISO date (YYYY-MM-DD) the agreement was measured" }
+        }
+      }
+    },
     "summary": { "type": "object", "required": ["read", "failed", "said", "second"], "additionalProperties": { "type": "string" } },
     "documents": { "type": "array", "items": { "type": "object", "required": ["name", "path", "kind", "unit", "ranges", "reads", "notes"], "properties": {
       "kind": { "enum": ["text", "pdf"] }, "unit": { "enum": ["line", "page"] }, "total": { "type": ["integer", "null"] },
