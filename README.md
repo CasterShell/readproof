@@ -100,7 +100,7 @@ This is a small test: one judge, one labeller, one short and clear document, and
 ## Limits
 
 - Reading a line is not the same as using it. readproof shows what was loaded, not what was understood.
-- Reading done through shell commands or web fetches is not counted as coverage. The report says when such steps mention your document.
+- Common shell read commands (`cat`, `head`, `tail`, `sed -n`, `type`, `Get-Content`) are counted when their output confirms what was shown, and are marked as worked out from the command rather than recorded exactly. Other shell commands and web fetches are not counted; the report says when they mention your document.
 - Only the final answer of each turn is checked.
 - Helper-agent files record the lines read but not the file's length. Pass `--doc` to get a percentage for those.
 - PDF coverage is by page. A whole-file PDF read is confirmed against real sessions. A read by page range is built from the documented request shape and has not been confirmed against a real session. Exact page counts need `pdfjs-dist` installed; without it the count is an estimate.
@@ -115,6 +115,7 @@ Each tool's session format is handled by one adapter file. See `src/adapters/REA
 ```
 bin/readproof.mjs        command line
 src/adapters/            session files -> neutral trace
+src/shell-reads.js       recognising file reads done through shell steps
 src/coverage.js          which lines and pages were loaded
 src/failures.js          what went wrong
 src/claims.js            statements, code checks, judge prompt, agreement

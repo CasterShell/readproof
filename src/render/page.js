@@ -24,7 +24,7 @@ const range = (r) => (r.from === r.to ? `${r.from}` : `${r.from}–${r.to}`);
 
 export function render(report, root) {
   root.textContent = '';
-  const proofOf = (id) => {
+  const proofOf = (id, note) => {
     const p = report.proof?.[id];
     if (!p) return null;
     const d = el('details', 'proof');
@@ -32,6 +32,7 @@ export function render(report, root) {
     const who = [time(p.at), p.model, p.thread?.startsWith('agent-') ? 'helper agent' : 'main thread'].filter(Boolean).join(' · ');
     d.append(el('p', 'meta', who));
     if (p.name) d.append(el('p', 'meta', `Tool: ${p.name}`));
+    if (note) d.append(el('p', 'meta', note));
     for (const [k, v] of [['Sent', p.input], ['Came back', p.output], ['Said', p.text]]) if (v) { d.append(el('p', 'k', k)); d.append(el('pre', null, v)); }
     return d;
   };
@@ -74,16 +75,25 @@ export function render(report, root) {
     for (const r of d.ranges) {
       const det = el('details', 'range s-' + r.state);
       const sum = el('summary');
+      const reads = d.reads.filter((x) => (x.from != null ? x.from <= r.to && x.to >= r.from : !x.tailLines) && r.state !== 'never' && r.state !== 'search');
+      const inferred = reads.filter((x) => x.basis === 'inferred' || x.via === 'shell');
       sum.append(el('b', null, `${d.unit === 'page' ? 'Pages' : 'Lines'} ${range(r)}`), el('span', 'tag', STATE[r.state]), el('span', 'meta', `${r.to - r.from + 1} ${d.unit}${r.to > r.from ? 's' : ''}`));
+      if (inferred.length) sum.append(el('span', 'meta', inferred.length === reads.length ? 'worked out from a shell command' : 'partly worked out from a shell command'));
       det.append(sum);
       if (d.lines) {
         const known = d.lines.slice(r.from - 1, r.to);
         if (known.every((l) => l == null)) det.append(el('p', 'none', 'The session never loaded this part and the document was not provided, so its text is unknown.'));
         else { const pre = el('pre', 'text'); known.forEach((l, i) => { const row = el('span', 'ln'); row.dataset.n = String(r.from + i); row.id = `L-${d.name}-${r.from + i}`; row.textContent = (l ?? '') + '\n'; pre.append(row); }); det.append(pre); }
       } else det.append(el('p', 'none', 'Page text is not shown for PDFs.'));
-      const reads = d.reads.filter((x) => (x.from != null ? x.from <= r.to && x.to >= r.from : true) && r.state !== 'never' && r.state !== 'search');
-      for (const x of reads.slice(0, 3)) { const p = proofOf(x.span); if (p) det.append(p); }
+      for (const x of reads.slice(0, 3)) {
+        const p = proofOf(x.span, x.basis === 'inferred' || x.via === 'shell' ? 'Worked out from a shell command, not recorded exactly.' : null);
+        if (p) det.append(p);
+      }
       box.append(det);
+    }
+    for (const x of d.reads.filter((r) => r.tailLines)) {
+      const p = proofOf(x.span, 'Worked out from a shell command, not recorded exactly.');
+      if (p) box.append(p);
     }
     docs.append(box);
   }
