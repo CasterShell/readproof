@@ -1,6 +1,8 @@
 // Claude Code session files -> the neutral trace every other module reads.
 // Runs in Node and in the browser: it takes file text, never file paths.
 
+import { parseShellRead } from '../shell-reads.js';
+
 export const capabilities = { harness: 'claude-code', readRanges: 'exact' };
 
 const textOf = (v) =>
@@ -100,6 +102,9 @@ export function parseThread(file) {
           }
         } else if (s.name === 'Grep' && typeof r.content === 'string') {
           s.grep = { mode: r.mode || '', content: r.content, filenames: r.filenames || [] };
+        } else if ((s.name === 'Bash' || s.name === 'PowerShell') && !s.persisted) {
+          const sr = parseShellRead(s.input?.command, s.output, { cwd: th.cwd });
+          if (sr) s.read = sr;
         }
       }
     }

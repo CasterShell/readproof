@@ -27,7 +27,10 @@ export function buildReport({ trace, docs = [], generatedAt = '', title = '' }) 
   const shell = trace.threads.flatMap((t) => t.spans).filter((s) => s.kind === 'tool' && /^(Bash|PowerShell|WebFetch)$/.test(s.name));
   report.stats = {
     badLines: trace.threads.reduce((n, t) => n + t.badLines, 0),
-    shellTouches: documents.map((d) => ({ name: d.name, n: shell.filter((s) => JSON.stringify(s.input).includes(d.name)).length })).filter((x) => x.n),
+    shellTouches: documents.map((d) => {
+      const counted = new Set(d.reads.filter((r) => r.via === 'shell').map((r) => r.span));
+      return { name: d.name, n: shell.filter((s) => !counted.has(s.id) && JSON.stringify(s.input).includes(d.name)).length };
+    }).filter((x) => x.n),
   };
 
   // Keep the recorded step behind every flag, so a reader can go from a claim to what was stored.
@@ -89,17 +92,26 @@ export function summarize(report) {
   const readParts = primary.map((d) => {
     const unit = d.unit;
     if (!d.reads.length) return `The model never opened ${d.name}.`;
+    const hasShell = d.reads.some((r) => r.via === 'shell' || r.basis === 'inferred');
+    const onlyShell = hasShell && d.reads.every((r) => r.via === 'shell' || r.basis === 'inferred');
+    const shellNote = !hasShell ? '' : onlyShell
+      ? ' Coverage was worked out from shell commands, not recorded exactly.'
+      : ' Part of this coverage was worked out from shell commands, not recorded exactly.';
     if (d.total == null) return d.pctLoaded === 100 ? `The model loaded all of ${d.name}.`
       : `The model read ${unit}s ${d.ranges.filter((r) => r.state !== 'never').map(span).join(', ')} of ${d.name}; the total is unknown.`;
     const mine = d.ranges.filter((r) => r.state === 'read');
-    if (d.totalKnown === false) return `The session loaded ${unit}s ${d.ranges.filter((r) => r.state !== 'never' && r.state !== 'search').slice(0, 3).map(span).join(', ')} of ${d.name}; the file's full length was not recorded.`;
+    if (d.totalKnown === false) {
+      const loadedRanges = d.ranges.filter((r) => r.state !== 'never' && r.state !== 'search');
+      if (!loadedRanges.length) return `The session read the end of ${d.name} through a shell command, but the file's full length was not recorded.`;
+      return `The session loaded ${unit}s ${loadedRanges.slice(0, 3).map(span).join(', ')} of ${d.name}; the file's full length was not recorded.${shellNote}`;
+    }
     let s = d.counts.read
       ? `The model read ${d.pctMain}% of ${d.name} (${unit}s ${mine.slice(0, 3).map(span).join(', ')}${mine.length > 3 ? ', …' : ''} of ${d.total}).`
       : `The main model read none of ${d.name} itself.`;
     if (d.counts.helper) s += ` A helper agent read another ${plural(d.counts.helper, unit)}; the main model only got its report.`;
     if (d.counts.lost) s += ` ${plural(d.counts.lost, unit)} ${d.counts.lost === 1 ? 'was' : 'were'} read before its memory was summarized and may be forgotten.`;
     if (d.counts.never + d.counts.search) s += ` ${plural(d.counts.never + d.counts.search, unit)} ${d.counts.never + d.counts.search === 1 ? 'was' : 'were'} never loaded.`;
-    return s;
+    return s + shellNote;
   });
   const read = readParts.length ? readParts.join(' ') : 'The session read no documents.';
 
@@ -139,6 +151,8 @@ export function summarize(report) {
   if (report.judge && report.calibration?.[report.judge]) nc.push(calibrationSentence(report.judge, report.calibration[report.judge], docs));
   if (report.judgeCut) nc.push('The documents were too long to show the judge in full, so some statements were judged against the first part only.');
   nc.push('Only final answers and the last version of prose files the model wrote or edited were checked, not code files or what the model said along the way.');
+  const shellDocs = docs.filter((d) => d.reads.some((r) => r.via === 'shell' || r.basis === 'inferred'));
+  if (shellDocs.length) nc.push(`Coverage for ${shellDocs.map((d) => d.name).join(', ')} includes reading worked out from shell commands, not recorded exactly.`);
   for (const t of report.stats.shellTouches || []) nc.push(`${plural(t.n, 'shell or web step')} mentioned ${t.name}. Reading done that way is not counted as coverage.`);
   if (docs.some((d) => d.kind === 'pdf')) nc.push('For PDFs, coverage is by page. Whether the model took in every word on a page is not known.');
   nc.push('Reading a line is not the same as using it. This report shows what was loaded, not what was understood.');

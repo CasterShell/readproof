@@ -26,6 +26,8 @@
             "read": { "type": "object", "required": ["filePath"], "properties": {
               "filePath": { "type": "string" }, "startLine": { "type": "integer" }, "numLines": { "type": "integer" },
               "totalLines": { "type": ["integer", "null"] }, "content": { "type": ["string", "null"] },
+              "fromEnd": { "type": "boolean" },
+              "basis": { "enum": ["recorded", "inferred"] }, "via": { "enum": ["read", "shell"] },
               "pdf": { "type": "boolean" }, "pages": { "type": ["string", "null"] } } },
             "grep": { "type": "object", "properties": { "mode": { "type": "string" }, "content": { "type": "string" } } }
           } } }

@@ -30,6 +30,12 @@
       "kind": { "enum": ["text", "pdf"] }, "unit": { "enum": ["line", "page"] }, "total": { "type": ["integer", "null"] },
       "pctMain": { "type": ["integer", "null"] }, "pctLoaded": { "type": ["integer", "null"] },
       "lines": { "type": ["array", "null"], "items": { "type": ["string", "null"] }, "description": "null entries are lines nobody loaded and no file supplied" },
+      "reads": { "type": "array", "items": { "type": "object", "required": ["span", "state"], "properties": {
+        "span": { "type": "string" }, "at": { "type": "string" }, "model": { "type": ["string", "null"] },
+        "thread": { "type": "string" }, "state": { "enum": ["never", "search", "lost", "helper", "read"] },
+        "helper": { "type": "boolean" }, "basis": { "enum": ["recorded", "inferred"] }, "via": { "enum": ["read", "shell"] },
+        "from": { "type": "integer" }, "to": { "type": "integer" }, "tailLines": { "type": "integer" },
+        "pages": { "type": ["string", "null"] } } } },
       "ranges": { "type": "array", "items": { "type": "object", "required": ["from", "to", "state"], "properties": { "state": { "enum": ["never", "search", "lost", "helper", "read"] } } } } } } },
     "failures": { "type": "array", "items": { "type": "object", "required": ["kind", "label", "span"] } },
     "claims": { "type": "array", "items": { "type": "object", "required": ["id", "text", "span", "verdict"], "properties": {

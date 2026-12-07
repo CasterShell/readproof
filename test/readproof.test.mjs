@@ -1047,3 +1047,170 @@ test('cli: readproof labels writes HTML for --out *.html or --html and keeps JSO
   assert.equal(parsed.labels.length, report.claims.length);
   assert.ok(parsed.labels.every((l) => l.label === ''));
 });
+
+const shellTrace = (steps, cwd = '') => {
+  const rows = [];
+  let sec = 1;
+  const ts = () => `2026-01-01T00:00:${String(sec++).padStart(2, '0')}Z`;
+  steps.forEach((st, i) => {
+    const id = `t${i}`;
+    rows.push(JSON.stringify({
+      type: 'assistant', sessionId: 's', ...(cwd ? { cwd } : {}), timestamp: ts(),
+      message: { role: 'assistant', model: 'm', content: [{ type: 'tool_use', id, name: st.tool || 'Bash', input: { command: st.command } }] },
+    }));
+    rows.push(JSON.stringify({
+      type: 'user', sessionId: 's', ...(cwd ? { cwd } : {}), timestamp: ts(),
+      message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: st.output ?? '', ...(st.error ? { is_error: true } : {}) }] },
+    }));
+  });
+  return buildTrace([{ path: 's.jsonl', text: rows.join('\n') }]);
+};
+
+const tenLines = Array.from({ length: 10 }, (_, i) => `Line ${i + 1} of the agreement.`).join('\n');
+
+test('shell reads: cat, type, and Get-Content count whole-file reads and mark them as inferred', () => {
+  for (const [tool, command] of [
+    ['Bash', 'cat lease.md'],
+    ['Bash', 'type lease.md'],
+    ['PowerShell', 'Get-Content lease.md'],
+    ['PowerShell', 'gc "C:\\docs\\lease.md"'],
+  ]) {
+    const trace = shellTrace([{ tool, command, output: tenLines }]);
+    const report = buildReport({ trace, docs: [{ path: 'lease.md', text: tenLines }] });
+    const d = report.documents[0];
+    assert.equal(d.pctMain, 100, command);
+    assert.deepEqual(d.ranges, [{ from: 1, to: 10, state: 'read' }], command);
+    assert.equal(d.reads.length, 1, command);
+    assert.equal(d.reads[0].basis, 'inferred', command);
+    assert.equal(d.reads[0].via, 'shell', command);
+    assert.ok(d.notes.some((n) => /worked out from shell command/i.test(n)), command);
+    assert.match(report.summary.read, /worked out from shell command/i, command);
+    assert.ok(report.notChecked.some((n) => /worked out from shell command/i.test(n)), command);
+    assert.deepEqual(report.stats.shellTouches, [], `${command} should not stay in unrecognised shellTouches`);
+  }
+});
+
+test('shell reads: head, tail (+N and -n N), sed -n, and Get-Content line ranges count exact slices', () => {
+  const slice = (a, b) => tenLines.split('\n').slice(a - 1, b).join('\n');
+  const cases = [
+    ['Bash', 'head -n 3 lease.md', slice(1, 3), 1, 3],
+    ['Bash', 'head -4 lease.md', slice(1, 4), 1, 4],
+    ['Bash', 'head lease.md', tenLines, 1, 10],
+    ['Bash', 'tail -n +8 lease.md', slice(8, 10), 8, 10],
+    ['Bash', 'tail -n 2 lease.md', slice(9, 10), 9, 10],
+    ['Bash', "sed -n '4,6p' lease.md", slice(4, 6), 4, 6],
+    ['Bash', "sed -n '5p' lease.md", slice(5, 5), 5, 5],
+    ['PowerShell', 'Get-Content lease.md -TotalCount 3', slice(1, 3), 1, 3],
+    ['PowerShell', 'Get-Content lease.md -Head 2', slice(1, 2), 1, 2],
+    ['PowerShell', 'Get-Content lease.md -First 4', slice(1, 4), 1, 4],
+    ['PowerShell', 'Get-Content lease.md -Tail 3', slice(8, 10), 8, 10],
+    ['PowerShell', '(Get-Content lease.md)[2..4]', slice(3, 5), 3, 5],
+    ['PowerShell', 'Get-Content lease.md | Select-Object -Skip 2 -First 3', slice(3, 5), 3, 5],
+  ];
+  for (const [tool, command, output, from, to] of cases) {
+    const trace = shellTrace([{ tool, command, output }]);
+    const report = buildReport({ trace, docs: [{ path: 'lease.md', text: tenLines }] });
+    const d = report.documents[0];
+    assert.equal(d.reads.length, 1, command);
+    assert.equal(d.reads[0].from, from, command);
+    assert.equal(d.reads[0].to, to, command);
+    assert.equal(d.reads[0].basis, 'inferred', command);
+    assert.equal(d.reads[0].via, 'shell', command);
+    assert.equal(d.counts.read, to - from + 1, command);
+  }
+});
+
+test('shell reads: tail -n N without a known total does not invent line numbers', () => {
+  const trace = shellTrace([{ tool: 'Bash', command: 'tail -n 2 lease.md', output: 'Line 9 of the agreement.\nLine 10 of the agreement.' }]);
+  const report = buildReport({ trace });
+  const d = report.documents[0];
+  assert.equal(d.totalKnown, false);
+  assert.equal(d.counts.read, 0);
+  assert.equal(d.reads.length, 1);
+  assert.equal(d.reads[0].from, undefined);
+  assert.ok(d.notes.some((n) => /full length/i.test(n)));
+});
+
+test('shell reads: unsafe, piped, multi-file, failed, empty, persisted, or mention-only commands never count', () => {
+  const rejected = [
+    { command: 'ls lease.md', output: 'lease.md' },
+    { command: 'wc -l lease.md', output: '10 lease.md' },
+    { command: 'echo lease.md', output: 'lease.md' },
+    { command: 'git status lease.md', output: 'On branch main' },
+    { command: 'cat lease.md | grep agreement', output: 'Line 1 of the agreement.' },
+    { command: 'cat lease.md | wc -l', output: '10' },
+    { command: 'cat lease.md > copy.md', output: tenLines },
+    { command: 'cat lease.md && echo done', output: tenLines },
+    { command: 'cat lease.md other.md', output: tenLines },
+    { command: 'head -c 20 lease.md', output: 'Line 1 of the agreem' },
+    { command: 'tail -c 20 lease.md', output: 'e 10 of the agreemen' },
+    { command: 'head -n 2 lease.md', output: tenLines }, // output has 10 lines, contradicts head -n 2
+    { command: 'cat lease.md', output: 'cat: lease.md: No such file or directory', error: true },
+    { command: 'cat lease.md', output: '' },
+    { command: 'cat lease.md', output: '<persisted-output>\nOutput too large. Saved to: out.txt' },
+  ];
+  for (const step of rejected) {
+    const trace = shellTrace([step]);
+    const report = buildReport({ trace, docs: [{ path: 'lease.md', text: tenLines }] });
+    const d = report.documents[0];
+    assert.equal(d.reads.length, 0, `${step.command} must not count as a read`);
+    assert.equal(d.pctMain, 0, `${step.command} must leave coverage at 0%`);
+    assert.equal(report.stats.shellTouches.length, 1, `${step.command} must remain in shellTouches`);
+    assert.ok(report.notChecked.some((n) => /lease\.md/.test(n) && /not counted as coverage/i.test(n)), `${step.command} must appear in notChecked`);
+  }
+});
+
+test('shell reads: deduplicates recognised reads from shellTouches while keeping unrecognised ones in notChecked', () => {
+  const trace = shellTrace([
+    { command: 'head -n 4 lease.md', output: tenLines.split('\n').slice(0, 4).join('\n') },
+    { command: 'cat lease.md | grep agreement', output: 'Line 1 of the agreement.' },
+  ]);
+  const report = buildReport({ trace, docs: [{ path: 'lease.md', text: tenLines }] });
+  const d = report.documents[0];
+  assert.equal(d.pctMain, 40);
+  assert.deepEqual(report.stats.shellTouches, [{ name: 'lease.md', n: 1 }]);
+  assert.ok(report.notChecked.some((n) => /1 .*shell or web step mentioned lease\.md/i.test(n)));
+  assert.ok(report.notChecked.some((n) => /worked out from shell command/i.test(n)));
+  const html = toHtml(report);
+  assert.ok(html.includes('worked out from a shell command'));
+});
+
+test('shell reads: extra edge cases (sed $p/q, tail with Read total, cwd join, unix type builtin, pdf rejection)', () => {
+  const slice = (a, b) => tenLines.split('\n').slice(a - 1, b).join('\n');
+  // sed -n '8,$p' and sed -n '1,3p;3q'
+  const t1 = shellTrace([
+    { command: "sed -n '1,3p;3q' lease.md", output: slice(1, 3) },
+    { command: "sed -n '8,$p' lease.md", output: slice(8, 10) },
+  ]);
+  const [d1] = coverage(t1, [{ path: 'lease.md', text: tenLines }]);
+  assert.deepEqual(d1.ranges, [{ from: 1, to: 3, state: 'read' }, { from: 4, to: 7, state: 'never' }, { from: 8, to: 10, state: 'read' }]);
+
+  // tail -n 2 resolves using totalLines from an earlier Read step even without --doc, and cwd joins relative paths
+  const line = (o) => JSON.stringify({ sessionId: 's', cwd: '/docs', ...o });
+  const mixedText = [
+    line({ type: 'assistant', timestamp: '2026-01-01T00:00:01Z', message: { role: 'assistant', model: 'm', content: [{ type: 'tool_use', id: 'a', name: 'Read', input: { file_path: '/docs/lease.md', limit: 2 } }] } }),
+    line({ type: 'user', timestamp: '2026-01-01T00:00:02Z', toolUseResult: { type: 'text', file: { filePath: '/docs/lease.md', content: slice(1, 2), numLines: 2, startLine: 1, totalLines: 10 } }, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'a', content: '1\tLine 1 of the agreement.\n2\tLine 2 of the agreement.' }] } }),
+    line({ type: 'assistant', timestamp: '2026-01-01T00:00:03Z', message: { role: 'assistant', model: 'm', content: [{ type: 'tool_use', id: 'b', name: 'Bash', input: { command: 'tail -n 2 ./lease.md' } }] } }),
+    line({ type: 'user', timestamp: '2026-01-01T00:00:04Z', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'b', content: slice(9, 10) }] } }),
+  ].join('\n');
+  const mixedReport = buildReport({ trace: buildTrace([{ path: 's.jsonl', text: mixedText }]) });
+  assert.equal(mixedReport.documents.length, 1);
+  const d2 = mixedReport.documents[0];
+  assert.equal(d2.pctMain, 40);
+  assert.deepEqual(d2.ranges, [{ from: 1, to: 2, state: 'read' }, { from: 3, to: 8, state: 'never' }, { from: 9, to: 10, state: 'read' }]);
+  assert.equal(d2.reads[0].basis, 'recorded');
+  assert.equal(d2.reads[1].basis, 'inferred');
+  assert.equal(d2.reads[1].via, 'shell');
+  assert.match(mixedReport.summary.read, /Part of this coverage was worked out from shell commands/);
+
+  // Unix `type` builtin output and binary PDF shell cat must never count
+  const t3 = shellTrace([
+    { command: 'type ls', output: 'ls is /usr/bin/ls' },
+    { command: 'cat report.pdf', output: '%PDF-1.4\nbinary stuff' },
+    { command: 'cat lease.md; echo hi', output: tenLines },
+    { command: 'cat $(echo lease.md)', output: tenLines },
+    { command: "sed '1,3p' lease.md", output: slice(1, 3) },
+    { command: 'Get-Content lease.md -Raw | Select-Object -First 3', output: slice(1, 3) },
+  ]);
+  assert.equal(coverage(t3).length, 0);
+});

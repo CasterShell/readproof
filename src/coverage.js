@@ -74,30 +74,57 @@ export function coverage(trace, docs = []) {
     const reads = recs.flatMap((r) => r.reads).sort((a, b) => (a.at < b.at ? -1 : 1));
     const hits = recs.flatMap((r) => r.hits);
     const out = { path: recs[0]?.path || doc.path, name: baseName(doc.path), provided: doc.text != null || doc.pages != null,
-      notes: doc.note ? [doc.note] : [], reads: reads.map((r) => ({ span: r.span, at: r.at, model: r.model, thread: r.thread, state: r.state,
-        helper: threads.get(r.thread)?.kind === 'sub', ...(r.pdf ? { pages: r.pages } : { from: r.startLine, to: r.startLine + r.numLines - 1 }) })) };
+      notes: doc.note ? [doc.note] : [], reads: [] };
 
-    if (/\.pdf$/i.test(doc.path) || reads.some((r) => r.pdf)) return pdfCoverage(out, doc, reads);
+    if (/\.pdf$/i.test(doc.path) || reads.some((r) => r.pdf)) {
+      out.reads = reads.map((r) => ({ span: r.span, at: r.at, model: r.model, thread: r.thread, state: r.state,
+        helper: threads.get(r.thread)?.kind === 'sub', basis: r.basis || 'recorded', via: r.via || 'read', pages: r.pages }));
+      return pdfCoverage(out, doc, reads);
+    }
 
     const fileLines = doc.text != null ? splitLines(doc.text) : null;
     const totals = [...new Set(reads.map((r) => r.totalLines).filter(Number.isFinite))];
     const totalKnown = !!fileLines || totals.length > 0;
-    const total = fileLines ? fileLines.length : totals.at(-1) ?? Math.max(0, ...reads.map((r) => r.startLine + r.numLines - 1));
+    const total = fileLines ? fileLines.length : totals.at(-1) ?? Math.max(0, ...reads.filter((r) => Number.isFinite(r.startLine)).map((r) => r.startLine + r.numLines - 1));
     if (!totalKnown) out.notes.push('The session did not record how long this file is. Provide the file to get a percentage.');
     if (totals.length > 1) out.notes.push(`The file changed length during the session (${totals.join(' → ')} lines).`);
     if (fileLines && totals.length && totals.at(-1) !== fileLines.length)
       out.notes.push(`The file you provided has ${fileLines.length} lines, but the session saw ${totals.at(-1)}. It may have changed since; line positions can be off.`);
 
+    const resolvedReads = reads.map((r) => {
+      if (!r.fromEnd) return r;
+      if (!totalKnown) return { ...r, startLine: null };
+      const numLines = Math.min(r.numLines, total);
+      return { ...r, startLine: Math.max(1, total - numLines + 1), numLines };
+    });
+
+    out.reads = resolvedReads.map((r) => ({ span: r.span, at: r.at, model: r.model, thread: r.thread, state: r.state,
+      helper: threads.get(r.thread)?.kind === 'sub', basis: r.basis || 'recorded', via: r.via || 'read',
+      ...(Number.isFinite(r.startLine) ? { from: r.startLine, to: r.startLine + r.numLines - 1 }
+        : r.fromEnd ? { tailLines: r.numLines } : {}) }));
+
+    const inferredReads = resolvedReads.filter((r) => r.basis === 'inferred' || r.via === 'shell');
+    if (inferredReads.length) {
+      out.notes.push(inferredReads.length === resolvedReads.length
+        ? 'Coverage for this file was worked out from shell commands, not recorded exactly.'
+        : 'Part of this file\'s coverage was worked out from shell commands, not recorded exactly.');
+    }
+    if (resolvedReads.some((r) => r.fromEnd && !Number.isFinite(r.startLine))) {
+      out.notes.push('A shell command read the end of this file, but its line numbers could not be placed without the file\'s full length. Provide the file to count those lines.');
+    }
+
     const states = new Array(total).fill('never');
     const lines = fileLines ? fileLines.slice() : new Array(total).fill(null);
     const up = (i, st) => { if (i >= 0 && i < total && RANK[st] > RANK[states[i]]) states[i] = st; };
     let mismatch = 0;
-    for (const r of reads) {
+    for (const r of resolvedReads) {
+      if (!Number.isFinite(r.startLine)) continue;
       const got = r.content != null ? splitLines(r.content) : [];
+      const offset = r.fromEnd ? Math.max(0, got.length - r.numLines) : 0;
       for (let k = 0; k < r.numLines; k++) {
         const i = r.startLine - 1 + k;
         up(i, r.state);
-        if (i < total && got[k] != null) { if (fileLines) { if (fileLines[i] !== got[k]) mismatch++; } else lines[i] = got[k]; }
+        if (i < total && got[offset + k] != null) { if (fileLines) { if (fileLines[i] !== got[offset + k]) mismatch++; } else lines[i] = got[offset + k]; }
       }
     }
     if (mismatch) out.notes.push(`${mismatch} line(s) the session read differ from the file you provided, so the file changed after it was read.`);
