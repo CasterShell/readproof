@@ -66,7 +66,18 @@ A judge model only gets what code could not settle, and it cannot overturn a cod
 
 ### Any model can be the judge
 
-A judge is a command that takes a prompt and prints an answer. Copy `readproof.example.json`, put in the command for your tool, and pass `--config`. Only the `claude` entry has been run for real; the other entries in the example are starting points, so check each tool's own documentation for its exact command. A judge from a different model family than the one that did the work is the better choice where you have one, because the two are less likely to make the same mistake.
+A judge is a command that takes a prompt on standard input and prints an answer. Copy `readproof.example.json`, put in the command for your tool, and pass `--config`. A judge from a different model family than the one that did the work is the better choice where you have one, because the two are less likely to make the same mistake.
+
+What has actually been run for real:
+
+| Judge | Status | Systems tested |
+|---|---|---|
+| `claude` (built-in) | Run for real against Claude Code | Windows |
+| `claude-strong` (`readproof.example.json`) | Same command as `claude` with `--model opus`; not run separately | — |
+| `codex` (`readproof.example.json`) | Built from current Codex CLI docs (`codex exec --skip-git-repo-check --sandbox read-only -`); not run live here | — |
+| `gemini` (`readproof.example.json`) | Built from current Gemini CLI docs (`gemini -p ... --output-format json` with standard input); not run live here | — |
+
+On Windows, if a judge resolves to a standard npm `.cmd` shim, readproof runs Node directly on the underlying script so the prompt never passes through `cmd.exe`. Other `.cmd` or `.bat` files take the prompt on standard input only and refuse `{prompt}`.
 
 ### Check the judge against yourself
 
