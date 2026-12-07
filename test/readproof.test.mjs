@@ -16,7 +16,7 @@ import { buildReport, summarize } from '../src/report.js';
 import { splitClaims, codeCheck, judgePrompt, parseJudgeReply, applyJudge, labelsTemplate, agreement } from '../src/claims.js';
 import { render } from '../src/render/page.js';
 import { coverage, parsePages } from '../src/coverage.js';
-import { redactText } from '../src/redact.js';
+import { redactText, redactDeep, redactLines } from '../src/redact.js';
 import { estimatePdfPages } from '../src/pdf.js';
 import { loadSession, loadDoc } from '../src/node/load.js';
 import { toHtml, toLabelHtml } from '../src/node/html.js';
@@ -1677,4 +1677,152 @@ test('shell reads: extra edge cases (sed $p/q, tail with Read total, cwd join, u
     { command: 'Get-Content lease.md -Raw | Select-Object -First 3', output: slice(1, 3) },
   ]);
   assert.equal(coverage(t3).length, 0);
+});
+
+// ---- privacy redaction and report page hardening (invented keys only) ----
+const PEM_BEGIN = '-----BEGIN ' + 'RSA PRIVATE KEY-----';
+const PEM_END = '-----END ' + 'RSA PRIVATE KEY-----';
+const pemBody = (n) => Array.from({ length: n }, (_, i) => Buffer.from(`invented-key-material-line-${String(i).padStart(3, '0')}-`.repeat(2)).toString('base64').slice(0, 64));
+const pemText = (n) => [PEM_BEGIN, ...pemBody(n), PEM_END].join('\n');
+
+test('redact: a multi-line private key is removed from documents[].lines, even with redactDeep alone', () => {
+  const body = pemBody(3);
+  const lines = ['Notes before', PEM_BEGIN, ...body, PEM_END, 'Notes after', null];
+  const r = redactLines(lines);
+  assert.equal(r.lines.length, lines.length, 'line numbers must not shift');
+  assert.equal(r.count, 1);
+  assert.equal(r.lines[0], 'Notes before'); assert.equal(r.lines[6], 'Notes after'); assert.equal(r.lines[7], null);
+  assert.ok(!r.lines.join('\n').includes(body[0]) && !r.lines.join('\n').includes('PRIVATE KEY'));
+
+  const doc = { documents: [{ name: 'k.md', lines: [...lines] }] };
+  assert.equal(redactDeep(doc), 1);
+  assert.deepEqual(doc.documents[0].lines.length, lines.length);
+  assert.ok(!JSON.stringify(doc).includes(body[1]));
+  // an unterminated key hides everything after it, because the end was never seen
+  const open = { lines: [PEM_BEGIN, ...body, 'tail'] };
+  redactDeep(open);
+  assert.ok(!JSON.stringify(open).includes(body[2]));
+  // a one-line key and a key with text around it
+  assert.equal(redactText(`x ${PEM_BEGIN} ${body[0]} ${PEM_END} y`).text, 'x [secret removed] y');
+  assert.equal(redactText(`${PEM_BEGIN}\n${body[0]}`).text, '[secret removed]');
+});
+
+test('report: a private key in a document or a truncated 2048-bit key in a step never reaches the report', async () => {
+  const keyText = pemText(27); // about 1,800 characters: longer than the 1,500 cut
+  assert.ok(keyText.length > 1700);
+  const line = (o) => JSON.stringify({ sessionId: 's', ...o });
+  const text = [
+    line({ type: 'assistant', timestamp: '2026-01-01T00:00:01Z', message: { role: 'assistant', model: 'm', content: [{ type: 'tool_use', id: 'k', name: 'Bash', input: { command: 'cat id_rsa', stdin: keyText } }] } }),
+    line({ type: 'user', timestamp: '2026-01-01T00:00:02Z', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'k', is_error: true, content: keyText }] } }),
+  ].join('\n');
+  const doc = { path: 'notes.md', text: ['# Notes', PEM_BEGIN, ...pemBody(5), PEM_END, 'done'].join('\n') };
+  const report = buildReport({ trace: buildTrace([{ path: 's.jsonl', text }]), docs: [doc] });
+  const all = JSON.stringify(report);
+  for (const piece of [...pemBody(27).filter((_, i) => i % 5 === 0), ...pemBody(5)]) assert.ok(!all.includes(piece), `leaked ${piece}`);
+  assert.ok(!all.includes('PRIVATE KEY'));
+  assert.ok(Object.keys(report.proof).length > 0 && report.failures.length > 0);
+  assert.ok(report.stats.secretsRemoved >= 2);
+  assert.ok(!report.documents[0]?.lines?.some((l) => l && /PRIVATE|^[A-Za-z0-9+/]{60,}$/.test(l)));
+  assert.ok(report.notChecked.some((n) => /looked like a password or key/.test(n)));
+});
+
+test('redact: JSON-quoted and quoted-value assignments are removed; type names and counts are not', () => {
+  const must = [
+    '{"api_key":"supersecret12345","password":"myPass1234"}',
+    '{"api_key": "supersecret12345"}',
+    '{\\"api_key\\":\\"supersecret12345\\"}',
+    'PASSWORD="correct horse battery"',
+    "password: 'correct horse battery'",
+    'x-api-key: abcdef123456',
+    'X-API-KEY=abcdef123456',
+    '{"client_secret":"abcdef123456"}',
+    'Authorization: Basic dXNlcjpwYXNzd29yZDEyMw==',
+    'aws ASIAABCDEFGHIJKLMNOP here',
+    'stripe ' + 'sk_' + 'live_' + 'abcdefghijklmnop1234',
+    'stripe ' + 'rk_' + 'test_' + 'abcdefghijklmnop1234',
+    'npm_' + 'abcdefghijklmnopqrstuvwxyz0123456789',
+    'jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdef-_',
+    'key sk-abcdefghijklmnop-',
+  ];
+  for (const s of must) {
+    const r = redactText(s);
+    assert.ok(r.count >= 1, `not removed: ${s}`);
+    assert.ok(r.text.includes('[secret removed]'), s);
+  }
+  const both = redactText('{"api_key":"supersecret12345","password":"myPass1234"}');
+  assert.equal(both.count, 2);
+  assert.equal(both.text, '{"api_key":"[secret removed]","password":"[secret removed]"}');
+  assert.ok(!redactText('PASSWORD="correct horse battery" ok').text.includes('horse'));
+  assert.ok(!redactText('jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdef-_').text.includes('abcdef-_'));
+
+  const keep = [
+    'token: string', 'password: boolean', 'max_tokens: 100000', '"max_tokens": 100000', 'secret: null', 'secret: null|true|false',
+    'token: string;', 'password: String,', 'api_key: Optional', 'token=$GITHUB_TOKEN', 'password: <your password>', 'secret: undefined',
+    'We rotate the password every month', 'the token is valid for an hour',
+  ];
+  for (const s of keep) assert.deepEqual(redactText(s), { text: s, count: 0 }, s);
+
+  // running it again changes nothing and counts nothing
+  for (const s of must) { const once = redactText(s).text; assert.deepEqual(redactText(once), { text: once, count: 0 }, once); }
+});
+
+test('cli: a secret echoed by a judge reason is removed before the page and the JSON are written', () => {
+  const echo = path.join(dir, 'echo-judge.mjs');
+  fs.writeFileSync(echo, [
+    "let input = '';",
+    'for await (const chunk of process.stdin) input += chunk;',
+    "const statements = input.split('=== STATEMENTS ===')[1].trim().split('\\n').map((l) => l.split('\\t'));",
+    "const out = statements.map(([id]) => ({ id, verdict: 'not_supported', reason: 'The text says api_key=hunter2hunter2 and sk-abcdefghijklmnopqrstuvwx.' }));",
+    "console.log(JSON.stringify({ result: JSON.stringify(out) }));",
+    '',
+  ].join('\n'));
+  const cfg = path.join(dir, 'echo-cfg.json');
+  fs.writeFileSync(cfg, JSON.stringify({ judges: [{ name: 'echo', cmd: [process.execPath, echo] }] }));
+  const out = path.join(dir, 'echo.html'), json = path.join(dir, 'echo.json');
+  const r = spawnSync(process.execPath, [cli, 'report', demo.session, '--doc', demo.lease, '--judge', 'echo', '--config', cfg, '--out', out, '--json', json], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const rep = JSON.parse(fs.readFileSync(json, 'utf8'));
+  assert.ok(rep.claims.some((c) => c.decidedBy === 'judge:echo' && /\[secret removed\]/.test(c.reason)));
+  const rawJson = fs.readFileSync(json, 'utf8');
+  assert.ok(!rawJson.includes('hunter2hunter2') && !rawJson.includes('sk-abcdefghijklmnopqrstuvwx'));
+  const htmlText = fs.readFileSync(out, 'utf8');
+  const b64 = htmlText.match(/atob\("([A-Za-z0-9+/=]+)"\)/)[1];
+  const embedded = zlib.gunzipSync(Buffer.from(b64, 'base64')).toString('utf8');
+  assert.ok(!embedded.includes('hunter2hunter2') && !embedded.includes('sk-abcdefghijklmnopqrstuvwx'));
+  assert.ok(rep.stats.secretsRemoved >= 2, 'removed secrets are counted');
+  assert.ok(rep.notChecked.some((n) => /looked like a password or key/.test(n)), 'the count reaches the "could not check" list');
+});
+
+test('html: report page pins its one inline script by hash, blocks everything else, and still says the four sentences without scripts', async () => {
+  const { report } = await fresh();
+  report.title = 'A <b>&</b> "title"';
+  const html = toHtml(report);
+  const cspMatch = html.match(/<meta http-equiv="Content-Security-Policy" content="([^"]+)">/);
+  assert.ok(cspMatch, 'CSP meta tag must be present');
+  const csp = cspMatch[1];
+  for (const dirv of ["default-src 'none'", "connect-src 'none'", "img-src 'none'", "base-uri 'none'", "form-action 'none'", "style-src 'unsafe-inline'"]) assert.ok(csp.includes(dirv), dirv);
+  const hashMatch = csp.match(/script-src 'sha256-([^']+)'$/);
+  assert.ok(hashMatch, 'script-src is pinned by sha256');
+  assert.equal(html.match(/<script/g).length, 1, 'exactly one script element');
+  const scriptMatch = html.match(/<script type="module">([\s\S]*?)<\/script>/);
+  assert.ok(!scriptMatch[1].includes('\r'), 'LF only, so the browser hashes the same bytes');
+  assert.equal(hashMatch[1], crypto.createHash('sha256').update(scriptMatch[1], 'utf8').digest('base64'));
+  assert.ok(!/\b(innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b/.test(html));
+  assert.ok(!/\bfetch\(|XMLHttpRequest|import\(/.test(html));
+  // boot failure shows plain words through textContent
+  assert.match(scriptMatch[1], /try \{[\s\S]*DecompressionStream[\s\S]*\} catch/);
+  assert.match(scriptMatch[1], /getElementById\('app'\)\.textContent = /);
+  // no-script fallback carries the four sentences, escaped
+  const ns = html.match(/<body>\s*<noscript>([\s\S]*?)<\/noscript>\s*<main id="app">/);
+  assert.ok(ns, 'a noscript block before the page');
+  for (const s of [report.summary.read, report.summary.failed, report.summary.said, report.summary.second]) {
+    assert.ok(ns[1].includes(s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))), s);
+  }
+  assert.ok(!ns[1].includes('<b>'));
+  assert.ok(html.includes('&lt;b&gt;&amp;&lt;/b&gt; &quot;title&quot;'));
+  // a hostile sentence cannot add markup
+  const evil = structuredClone(report);
+  evil.summary.read = '<img src=x onerror=alert(1)> & more';
+  const evilNs = toHtml(evil).match(/<body>\s*<noscript>([\s\S]*?)<\/noscript>\s*<main id="app">/)[1];
+  assert.ok(!evilNs.includes('<img') && evilNs.includes('&lt;img src=x onerror=alert(1)&gt; &amp; more'));
 });

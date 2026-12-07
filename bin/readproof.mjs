@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { buildReport, summarize } from '../src/report.js';
+import { redactDeep } from '../src/redact.js';
 import { judgePrompt, parseJudgeReply, applyJudge, labelsTemplate, agreement } from '../src/claims.js';
 import { loadTrace, loadDoc } from '../src/node/load.js';
 import { runJudge, BUILTIN_JUDGES } from '../src/node/judge.js';
@@ -76,6 +77,8 @@ if (cmd === 'report') {
     report.judge = judge.name;
     report.judgeCut = cut;
     if (opt.calibration) report.calibration = readJson(opt.calibration);
+    // A judge can repeat a secret in its reason, so everything is checked again before anything is written.
+    report.stats.secretsRemoved = (report.stats.secretsRemoved || 0) + redactDeep(report);
     summarize(report);
   }
 

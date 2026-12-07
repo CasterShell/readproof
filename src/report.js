@@ -4,11 +4,17 @@ import { coverage, baseName } from './coverage.js';
 import { failures, isRealFailure } from './failures.js';
 import { extractClaims } from './claims.js';
 import { handoffs } from './handoffs.js';
-import { redactDeep } from './redact.js';
+import { redactDeep, redactText } from './redact.js';
 
 export const REPORT_VERSION = 1;
 const CUT = 1500;
-const cut = (v) => { const s = typeof v === 'string' ? v : JSON.stringify(v ?? ''); return s.length <= CUT ? s : `${s.slice(0, CUT)} …[+${s.length - CUT} characters cut]`; };
+// Secrets are blanked before the cut, so a key whose end falls past the cut is still caught. tally.n counts them.
+const cut = (v, tally) => {
+  const r = redactText(typeof v === 'string' ? v : JSON.stringify(v ?? ''));
+  tally.n += r.count;
+  const s = r.text;
+  return s.length <= CUT ? s : `${s.slice(0, CUT)} …[+${s.length - CUT} characters cut]`;
+};
 const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
 const span = (r) => (r.from === r.to ? `${r.from}` : `${r.from}–${r.to}`);
 
@@ -37,14 +43,15 @@ export function buildReport({ trace, docs = [], generatedAt = '', title = '' }) 
   const spans = new Map(trace.threads.flatMap((t) => t.spans.map((s) => [s.id, s])));
   const wanted = new Set([...documents.flatMap((d) => d.reads.map((r) => r.span)), ...report.failures.map((f) => f.span),
     ...report.claims.map((c) => c.span), ...report.handoffs.map((h) => h.span)].filter(Boolean));
+  const tally = { n: 0 };
   for (const id of wanted) {
     const s = spans.get(id);
     if (!s) continue;
     report.proof[id] = { at: s.start, thread: s.thread, model: s.model || null, kind: s.kind, name: s.name || null,
-      input: s.kind === 'tool' ? cut(s.input) : null, output: s.kind === 'tool' ? cut(s.output) : null, text: s.text ? cut(s.text) : null };
+      input: s.kind === 'tool' ? cut(s.input, tally) : null, output: s.kind === 'tool' ? cut(s.output, tally) : null, text: s.text ? cut(s.text, tally) : null };
   }
 
-  report.stats.secretsRemoved = redactDeep(report);
+  report.stats.secretsRemoved = tally.n + redactDeep(report);
   return summarize(report);
 }
 
