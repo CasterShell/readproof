@@ -1,12 +1,12 @@
 {
  "claude": {
-  "agree": 22,
+  "agree": 24,
   "total": 24,
-  "notSupported": 11,
+  "notSupported": 13,
   "dangerous": [],
   "docs": [
-   "cleaning-agreement.md"
+   "agreement.md"
   ],
-  "date": "2026-12-06"
+  "date": "2026-12-07"
  }
 }

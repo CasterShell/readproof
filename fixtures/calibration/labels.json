@@ -89,7 +89,7 @@
   {
    "id": "c18",
    "text": "Either side can end the agreement at any time with 60 days notice.",
-   "label": "supported"
+   "label": "not_supported"
   },
   {
    "id": "c19",
@@ -114,7 +114,7 @@
   {
    "id": "c23",
    "text": "Disputes go to arbitration in London.",
-   "label": "cant_tell"
+   "label": "not_supported"
   },
   {
    "id": "c24",

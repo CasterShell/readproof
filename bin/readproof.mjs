@@ -1,16 +1,25 @@
 #!/usr/bin/env node
 // readproof: what did the model actually read?
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { buildReport, summarize } from '../src/report.js';
 import { judgePrompt, parseJudgeReply, applyJudge, labelsTemplate, agreement } from '../src/claims.js';
-import { loadTrace, loadDoc } from '../src/node/load.js';
+import { loadTrace, loadDoc, discoverSessions } from '../src/node/load.js';
 import { runJudge, BUILTIN_JUDGES } from '../src/node/judge.js';
 import { toHtml, toLabelHtml } from '../src/node/html.js';
 
 const HELP = `readproof: what did the model actually read?
 
-  readproof report <session.jsonl | folder> [--doc <file>]... [options]
+  readproof list [--limit N] [--home DIR]
+      your recent Claude Code and Codex sessions, newest first, with the folder each ran in and where the file is
+
+  readproof latest [--home DIR]
+      the path of your newest session
+
+  readproof report <session.jsonl | folder | --latest> [--doc <file>]... [options]
+      --latest              use your newest Claude Code or Codex session instead of giving a path
+      --home DIR            look for sessions under DIR instead of your home folder (or set READPROOF_HOME)
       --doc <file>          a document the model was given (repeat for more). Text or PDF.
       --judge <name>        ask a judge model about statements code could not settle (e.g. claude)
       --config <file>       judges defined in a JSON file (see readproof.example.json)
@@ -27,7 +36,7 @@ const HELP = `readproof: what did the model actually read?
 
 A report made from a real session holds what that session held. Check it before you share it.`;
 
-const FLAGS = new Set(['html']);
+const FLAGS = new Set(['html', 'latest']);
 
 function parseArgs(argv) {
   const pos = [], opt = { doc: [] };
@@ -51,8 +60,41 @@ const { pos, opt } = parseArgs(rest);
 
 if (!cmd || cmd === 'help' || cmd === '--help' || cmd === '-h') { console.log(HELP); process.exit(0); }
 
-if (cmd === 'report') {
-  if (pos.length !== 1) fail('report needs one session file or folder');
+const HARNESS = { 'claude-code': 'Claude Code', codex: 'Codex' };
+const two = (n) => String(n).padStart(2, '0');
+const stamp = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`; };
+const size = (b) => (b < 1024 ? `${b} bytes` : b < 1048576 ? `${Math.round(b / 1024)} KB` : `${(b / 1048576).toFixed(1)} MB`);
+const home = () => opt.home || process.env.READPROOF_HOME || undefined;
+const sessions = (limit) => discoverSessions({ homeDir: home(), limit });
+const noSessions = () => `no Claude Code or Codex sessions found under ${path.join(home() || os.homedir(), '.claude', 'projects')} or ${path.join(home() || os.homedir(), '.codex', 'sessions')}`;
+const newest = () => sessions(1)[0] || fail(noSessions());
+
+if (cmd === 'list') {
+  let limit = 10;
+  if (opt.limit !== undefined) {
+    if (!/^\d+$/.test(opt.limit) || +opt.limit < 1) fail('--limit needs a whole number of 1 or more');
+    limit = +opt.limit;
+  }
+  const found = sessions(limit);
+  if (!found.length) console.log(`No Claude Code or Codex sessions found. Looked in ${path.join(home() || os.homedir(), '.claude', 'projects')} and ${path.join(home() || os.homedir(), '.codex', 'sessions')}.`);
+  else {
+    console.log(`Your most recent sessions, newest first:\n`);
+    found.forEach((s, i) => {
+      console.log(`${String(i + 1).padStart(2)}. ${stamp(s.mtime)}  ${HARNESS[s.harness].padEnd(11)}  ${s.project || '(unknown folder)'}  (${size(s.size)})`);
+      console.log(`    ${s.path}`);
+    });
+    console.log(`\nTo report on one: readproof report <path> --doc <the document>   (or: readproof report --latest --doc <the document>)`);
+  }
+} else if (cmd === 'latest') {
+  console.log(newest().path);
+} else if (cmd === 'report') {
+  if (opt.latest && pos.length) fail('give either a session path or --latest, not both');
+  if (!opt.latest && pos.length !== 1) fail('report needs one session file or folder (or --latest)');
+  if (opt.latest) {
+    const s = newest();
+    pos.push(s.path);
+    console.error(`Using your newest session: ${s.path} (${HARNESS[s.harness]}, ${s.project || 'unknown folder'}, ${stamp(s.mtime)})`);
+  }
   if (!fs.existsSync(pos[0])) fail(`no such file or folder: ${pos[0]}`);
   for (const d of opt.doc) if (!fs.existsSync(d)) fail(`no such document: ${d}`);
   const trace = loadTrace(pos[0]);

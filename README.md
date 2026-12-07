@@ -36,6 +36,20 @@ This writes an invented session to `demo/` and a report to `demo/report.html`. O
 
 Today readproof reads [Claude Code](https://claude.com/claude-code) sessions (`~/.claude/projects/<project>/<session id>.jsonl`) and [Codex](https://github.com/openai/codex) sessions (`~/.codex/sessions/.../rollout-*.jsonl`), detecting the format from the file's contents.
 
+You do not need to know where those files are. To see your recent sessions, newest first, with the folder each one ran in:
+
+```
+npx readproof list
+```
+
+To report on the newest one without typing its path:
+
+```
+npx readproof report --latest --doc <the document> --out report.html
+```
+
+`readproof latest` prints just the newest session's path. `list --limit 20` shows more than the default ten. Helper threads (subagents) are not listed separately; they are read along with the session that started them. To look somewhere other than your home folder, add `--home <folder>` or set `READPROOF_HOME`. readproof only reads these folders; it changes nothing in them.
+
 ```
 npx readproof report <session.jsonl> --doc <the document> --out report.html
 ```
@@ -102,7 +116,7 @@ The report then states how often the judge agreed with a person, and how often i
 
 #### One measured result so far
 
-`fixtures/make-calibration.mjs` writes an invented session in which a model reads a 28-clause cleaning agreement and makes 24 plain statements about it: some right, some wrong in a small way, some about things the agreement never mentions. One person labelled all 24 on 2026-12-06 without seeing the judge's answers (`fixtures/calibration/labels.json`). The built-in Claude judge then agreed on 22 of 24 and passed none that the person failed (`fixtures/calibration/calibration.json`). In both disagreements the judge was the stricter one.
+`fixtures/make-calibration.mjs` writes an invented session in which a model reads a 28-clause cleaning agreement and makes 24 plain statements about it: some right, some wrong in a small way, some about things the agreement never mentions. One person labelled all 24 on 2026-12-06 without seeing the judge's answers (`fixtures/calibration/labels.json`). A later review found two of those labels wrong: "Either side can end the agreement at any time with 60 days notice" contradicts clause 23 (only after the first 12 months), and "Disputes go to arbitration in London" is about something the agreement never mentions, like the other unmentioned statements. Both labels were corrected to "not supported" on 2026-12-07. Those two corrections were made after seeing the judge's answers, so they are not blind labels. With the corrected labels the built-in Claude judge was run again on the same invented session on 2026-12-07: it agreed on 24 of 24 and passed none of the 13 that the person failed (`fixtures/calibration/calibration.json`). That is a small, invented, easy set and one run, so it says little about real documents.
 
 This is a small test: one judge, one labeller, one short and clear document, and statements written for the purpose. It says nothing yet about long or messy documents. Label your own sessions before you rely on a judge for them.
 

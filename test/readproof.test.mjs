@@ -18,7 +18,7 @@ import { render } from '../src/render/page.js';
 import { coverage, parsePages } from '../src/coverage.js';
 import { redactText } from '../src/redact.js';
 import { estimatePdfPages } from '../src/pdf.js';
-import { loadSession, loadDoc } from '../src/node/load.js';
+import { loadSession, loadDoc, discoverSessions } from '../src/node/load.js';
 import { toHtml, toLabelHtml } from '../src/node/html.js';
 import { blindReport, buildLabelsOutput } from '../src/render/label-page.js';
 import * as judgeMod from '../src/node/judge.js';
@@ -421,17 +421,17 @@ test('calibration provenance: report names measured docs and date, flags differe
   assert.match(sameLine, /LEASE\.MD \(2026-12-06\)/);
   assert.doesNotMatch(sameLine, /different document|other documents|not part of/);
 
-  // 2. Different document (lease.md report with committed cleaning-agreement.md calibration fixture)
+  // 2. Different document (lease.md report with committed agreement.md calibration fixture)
   const fixtureCal = JSON.parse(fs.readFileSync(path.join(root, 'fixtures', 'calibration', 'calibration.json'), 'utf8'));
-  assert.deepEqual(fixtureCal.claude.docs, ['cleaning-agreement.md']);
-  assert.equal(fixtureCal.claude.date, '2026-12-06');
-  assert.equal(fixtureCal.claude.notSupported, 11);
+  assert.deepEqual(fixtureCal.claude.docs, ['agreement.md']);
+  assert.equal(fixtureCal.claude.date, '2026-12-07');
+  assert.equal(fixtureCal.claude.notSupported, 13);
   report.calibration = fixtureCal;
   summarize(report);
   const diffLine = report.notChecked.find((n) => /The judge \(claude\) agreed/.test(n));
-  assert.match(diffLine, /22 of 24 labelled statements/);
-  assert.match(diffLine, /passed 0 of 11 that the person failed/);
-  assert.match(diffLine, /cleaning-agreement\.md \(2026-12-06\)/);
+  assert.match(diffLine, /24 of 24 labelled statements/);
+  assert.match(diffLine, /passed 0 of 13 that the person failed/);
+  assert.match(diffLine, /agreement\.md \(2026-12-07\)/);
   assert.match(diffLine, /different document than the one in this report/);
 
   // 3. Partial overlap (report has lease.md + addendum.md, calibration only has lease.md)
@@ -1677,4 +1677,109 @@ test('shell reads: extra edge cases (sed $p/q, tail with Read total, cwd join, u
     { command: 'Get-Content lease.md -Raw | Select-Object -First 3', output: slice(1, 3) },
   ]);
   assert.equal(coverage(t3).length, 0);
+});
+
+test('ci: workflow actions run on the Node 24 runtime (checkout and setup-node v7, not the deprecated Node 20 v4)', () => {
+  const code = fs.readFileSync(path.join(root, '.github', 'workflows', 'test.yml'), 'utf8').replace(/#.*$/gm, '');
+  for (const name of ['checkout', 'setup-node']) {
+    const m = code.match(new RegExp(`uses:\\s*actions/${name}@v(\\d+)\\b`));
+    assert.ok(m, `workflow must use actions/${name}@v<major>`);
+    assert.ok(Number(m[1]) >= 7, `actions/${name}@v${m[1]} still runs on the deprecated Node 20 runtime; use v7 or later`);
+  }
+});
+
+const sessionLine = (o) => JSON.stringify(o) + '\n';
+function makeHome(home) {
+  const old = Date.parse('2026-03-01T09:00:00Z') / 1000;
+  const put = (rel, text, secs) => {
+    const p = path.join(home, ...rel.split('/'));
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, text);
+    fs.utimesSync(p, secs, secs);
+    return p;
+  };
+  const claudeMain = put('.claude/projects/C--work-cleaning/aaaaaaaa-0000-4000-8000-000000000001.jsonl',
+    sessionLine({ type: 'summary', summary: 'x' }) + sessionLine({ type: 'user', cwd: 'C:\\work\\cleaning', sessionId: 'aaaaaaaa-0000-4000-8000-000000000001', message: { role: 'user', content: 'hi' } }), old + 300);
+  const claudeSub = put('.claude/projects/C--work-cleaning/aaaaaaaa-0000-4000-8000-000000000001/subagents/agent-1.jsonl',
+    sessionLine({ type: 'user', cwd: 'C:\\work\\cleaning', message: { role: 'user', content: 'sub' } }), old + 900);
+  const claudeNoCwd = put('.claude/projects/-home-ann-mystery/bbbbbbbb-0000-4000-8000-000000000002.jsonl', sessionLine({ type: 'summary', summary: 'y' }), old + 100);
+  const codexMain = put('.codex/sessions/2026/03/01/rollout-2026-03-01T09-10-00-cccccccc.jsonl',
+    sessionLine({ type: 'session_meta', payload: { id: 'cccccccc', cwd: '/home/ann/maintenance', source: 'cli' } }), old + 600);
+  const codexSub = put('.codex/sessions/2026/03/01/rollout-2026-03-01T09-11-00-dddddddd.jsonl',
+    sessionLine({ type: 'session_meta', payload: { id: 'dddddddd', cwd: '/home/ann/maintenance', source: { subagent: { thread_spawn: { parent_thread_id: 'cccccccc' } } } } }), old + 700);
+  put('.codex/sessions/2026/03/01/notes.txt', 'not a session', old + 800);
+  return { claudeMain, claudeSub, claudeNoCwd, codexMain, codexSub };
+}
+
+test('discoverSessions: lists main Claude Code and Codex sessions newest first, skipping subagent files', () => {
+  const home = fs.mkdtempSync(path.join(dir, 'home-'));
+  const f = makeHome(home);
+  const found = discoverSessions({ homeDir: home });
+  assert.deepEqual(found.map((s) => s.path), [f.codexMain, f.claudeMain, f.claudeNoCwd]);
+  assert.deepEqual(found.map((s) => s.harness), ['codex', 'claude-code', 'claude-code']);
+  assert.deepEqual(found.map((s) => s.project), ['maintenance', 'cleaning', '-home-ann-mystery']);
+  assert.ok(found.every((s) => Number.isFinite(s.mtime) && s.size > 0));
+  assert.ok(found[0].mtime > found[1].mtime && found[1].mtime > found[2].mtime);
+  assert.equal(found[1].size, fs.statSync(f.claudeMain).size);
+  assert.deepEqual(discoverSessions({ homeDir: home, limit: 2 }).map((s) => s.path), [f.codexMain, f.claudeMain]);
+  assert.deepEqual(discoverSessions({ homeDir: path.join(home, 'nobody') }), [], 'a home with neither tool installed has no sessions');
+});
+
+test('cli: list shows recent sessions in plain words; report --latest and latest pick the newest one', () => {
+  const home = fs.mkdtempSync(path.join(dir, 'home-'));
+  const f = makeHome(home);
+  const ls = spawnSync(process.execPath, [cli, 'list', '--home', home], { encoding: 'utf8' });
+  assert.equal(ls.status, 0, ls.stderr);
+  assert.match(ls.stdout, /^\s*1\.\s+\d{4}-\d\d-\d\d \d\d:\d\d\s+Codex\s+maintenance\s+\(\d+ bytes\)$/m);
+  assert.match(ls.stdout, /^\s*2\.\s+\d{4}-\d\d-\d\d \d\d:\d\d\s+Claude Code\s+cleaning\s+\(\d+ bytes\)$/m);
+  assert.ok(ls.stdout.includes(f.codexMain) && ls.stdout.includes(f.claudeMain));
+  assert.ok(!ls.stdout.includes(f.claudeSub) && !ls.stdout.includes(f.codexSub), 'subagent files are not listed');
+  const one = spawnSync(process.execPath, [cli, 'list', '--home', home, '--limit', '1'], { encoding: 'utf8' });
+  assert.ok(one.stdout.includes(f.codexMain) && !one.stdout.includes(f.claudeMain));
+  const viaEnv = spawnSync(process.execPath, [cli, 'list'], { encoding: 'utf8', env: { ...process.env, READPROOF_HOME: home } });
+  assert.ok(viaEnv.stdout.includes(f.codexMain), 'READPROOF_HOME works like --home');
+  assert.equal(spawnSync(process.execPath, [cli, 'list', '--home', home, '--limit', 'many'], { encoding: 'utf8' }).status, 2);
+
+  const empty = fs.mkdtempSync(path.join(dir, 'home-'));
+  const none = spawnSync(process.execPath, [cli, 'list', '--home', empty], { encoding: 'utf8' });
+  assert.equal(none.status, 0);
+  assert.match(none.stdout, /No Claude Code or Codex sessions found/);
+
+  const latest = spawnSync(process.execPath, [cli, 'latest', '--home', home], { encoding: 'utf8' });
+  assert.equal(latest.status, 0, latest.stderr);
+  assert.equal(latest.stdout.trim(), f.codexMain);
+  assert.equal(spawnSync(process.execPath, [cli, 'latest', '--home', empty], { encoding: 'utf8' }).status, 2);
+
+  // The newest session here is an invented Codex one; report it without being given a path.
+  const codexHome = fs.mkdtempSync(path.join(dir, 'home-'));
+  const cdemo = makeCodexDemo(path.join(codexHome, '.codex', 'sessions', '2026', '03', '01'));
+  const out = path.join(dir, 'latest.html');
+  const r = spawnSync(process.execPath, [cli, 'report', '--latest', '--home', codexHome, '--doc', cdemo.contract, '--out', out], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(fs.existsSync(out));
+  assert.match(r.stderr, /newest session/i);
+  const both = spawnSync(process.execPath, [cli, 'report', '--latest', cdemo.sessionDir, '--home', codexHome], { encoding: 'utf8' });
+  assert.equal(both.status, 2, 'a path and --latest together is ambiguous');
+  const noSessions = spawnSync(process.execPath, [cli, 'report', '--latest', '--home', empty, '--out', path.join(dir, 'never.html')], { encoding: 'utf8' });
+  assert.equal(noSessions.status, 2);
+  assert.match(noSessions.stderr, /no Claude Code or Codex sessions/i);
+});
+
+test('calibration fixture: labels match the invented statements and the document, and calibration.json counts them', async () => {
+  const { STATEMENTS, AGREEMENT } = await import('../fixtures/make-calibration.mjs');
+  const calDir = path.join(root, 'fixtures', 'calibration');
+  const { labels } = JSON.parse(fs.readFileSync(path.join(calDir, 'labels.json'), 'utf8'));
+  assert.deepEqual(labels.map((l) => l.text), STATEMENTS);
+  const label = (id) => labels.find((l) => l.id === id).label;
+  // Clause 23 allows ending only after the first 12 months, so "at any time" contradicts it.
+  assert.equal(label('c18'), 'not_supported');
+  // Nothing in the agreement mentions arbitration; unmentioned claims are labelled like c20 and c21.
+  assert.doesNotMatch(AGREEMENT, /arbitrat/i);
+  assert.equal(label('c23'), 'not_supported');
+  assert.ok(labels.every((l) => ['supported', 'not_supported'].includes(l.label)), 'every statement here has a settled answer');
+  const cal = JSON.parse(fs.readFileSync(path.join(calDir, 'calibration.json'), 'utf8'));
+  assert.equal(cal.claude.total, labels.length);
+  assert.equal(cal.claude.notSupported, labels.filter((l) => l.label === 'not_supported').length);
+  assert.ok(cal.claude.agree <= cal.claude.total);
+  assert.ok(cal.claude.dangerous.length <= cal.claude.notSupported);
 });
