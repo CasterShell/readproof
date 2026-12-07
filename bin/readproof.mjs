@@ -2,10 +2,9 @@
 // readproof: what did the model actually read?
 import fs from 'node:fs';
 import path from 'node:path';
-import { buildTrace } from '../src/adapters/claude-code.js';
 import { buildReport, summarize } from '../src/report.js';
 import { judgePrompt, parseJudgeReply, applyJudge, labelsTemplate, agreement } from '../src/claims.js';
-import { loadSession, loadDoc } from '../src/node/load.js';
+import { loadTrace, loadDoc } from '../src/node/load.js';
 import { runJudge, BUILTIN_JUDGES } from '../src/node/judge.js';
 import { toHtml, toLabelHtml } from '../src/node/html.js';
 
@@ -56,8 +55,8 @@ if (cmd === 'report') {
   if (pos.length !== 1) fail('report needs one session file or folder');
   if (!fs.existsSync(pos[0])) fail(`no such file or folder: ${pos[0]}`);
   for (const d of opt.doc) if (!fs.existsSync(d)) fail(`no such document: ${d}`);
-  const trace = buildTrace(loadSession(pos[0]));
-  if (!trace.threads.length) fail('no Claude Code session records found in that file');
+  const trace = loadTrace(pos[0]);
+  if (!trace.threads.length) fail('no supported session records (Claude Code or Codex) found in that file');
   const docs = await Promise.all(opt.doc.map(loadDoc));
   const report = buildReport({ trace, docs, generatedAt: new Date().toISOString(), title: opt.title || docs.map((d) => path.basename(d.path)).join(', ') });
 

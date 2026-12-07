@@ -4,8 +4,12 @@
 import { normPath, baseName } from './coverage.js';
 
 const CHECKER = /\b(review|verif|check|critic|audit|judge|refute|validate|second opinion|fact.?check)/i;
-const WRITES = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
-const fileOf = (s) => s.input?.file_path || s.input?.notebook_path || null;
+const WRITES = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'apply_patch', 'write_file', 'edit_file']);
+const filesOf = (s) => {
+  if (Array.isArray(s.input?.files) && s.input.files.length) return s.input.files.filter(Boolean);
+  const one = s.input?.file_path || s.input?.notebook_path || s.input?.path || null;
+  return one ? [one] : [];
+};
 
 export function handoffs(trace) {
   const out = [];
@@ -30,7 +34,7 @@ export function handoffs(trace) {
 
   for (const sub of trace.threads.filter((t) => t.kind === 'sub')) {
     const parent = byId.get(sub.parent);
-    const role = `${sub.agentType} ${sub.description}`.trim();
+    const role = `${sub.agentType || ''} ${sub.description || ''}`.trim();
     const checker = CHECKER.test(role);
     const by = mainModel(sub), of = parent ? mainModel(parent) : null;
     const other = by && of && by !== of;
@@ -45,23 +49,27 @@ export function handoffs(trace) {
     const readBySub = new Set(sub.spans.filter((s) => s.read).map((s) => normPath(s.read.filePath)));
     const done = new Set();
     for (const s of parent.spans) {
-      const f = s.kind === 'tool' && WRITES.has(s.name) && !s.error ? fileOf(s) : null;
-      if (!f || s.start <= sub.end || !readBySub.has(normPath(f)) || done.has(normPath(f))) continue;
-      const before = parent.spans.find((x) => x.kind === 'tool' && WRITES.has(x.name) && fileOf(x) && normPath(fileOf(x)) === normPath(f) && x.start < sub.start);
-      if (!before) continue;
-      done.add(normPath(f));
-      out.push({ kind: 'replaced', basis: 'inferred', at: s.start, span: s.id, by: s.model, of: before.model, file: f,
-        label: `After that ${checker ? 'check' : 'helper'} finished, ${baseName(f)} was rewritten${s.name === 'Write' ? ' in full' : ' in part'}` });
+      if (s.kind !== 'tool' || !WRITES.has(s.name) || s.error || s.start <= sub.end) continue;
+      for (const f of filesOf(s)) {
+        if (!readBySub.has(normPath(f)) || done.has(normPath(f))) continue;
+        const before = parent.spans.find((x) => x.kind === 'tool' && WRITES.has(x.name) && filesOf(x).some((xf) => normPath(xf) === normPath(f)) && x.start < sub.start);
+        if (!before) continue;
+        done.add(normPath(f));
+        out.push({ kind: 'replaced', basis: 'inferred', at: s.start, span: s.id, by: s.model, of: before.model, file: f,
+          label: `After that ${checker ? 'check' : 'helper'} finished, ${baseName(f)} was rewritten${s.name === 'Write' || s.name === 'write_file' ? ' in full' : ' in part'}` });
+      }
     }
     // Replaced by the helper itself.
     for (const s of sub.spans) {
-      const f = s.kind === 'tool' && WRITES.has(s.name) && !s.error ? fileOf(s) : null;
-      if (!f || done.has('sub:' + normPath(f))) continue;
-      const before = parent.spans.find((x) => x.kind === 'tool' && WRITES.has(x.name) && fileOf(x) && normPath(fileOf(x)) === normPath(f) && x.start < s.start);
-      if (!before) continue;
-      done.add('sub:' + normPath(f));
-      out.push({ kind: 'replaced', basis: 'recorded', at: s.start, span: s.id, by: s.model, of: before.model, file: f,
-        label: `${other ? 'The second model' : 'The helper agent'} rewrote ${baseName(f)}, which the first had written` });
+      if (s.kind !== 'tool' || !WRITES.has(s.name) || s.error) continue;
+      for (const f of filesOf(s)) {
+        if (done.has('sub:' + normPath(f))) continue;
+        const before = parent.spans.find((x) => x.kind === 'tool' && WRITES.has(x.name) && filesOf(x).some((xf) => normPath(xf) === normPath(f)) && x.start < s.start);
+        if (!before) continue;
+        done.add('sub:' + normPath(f));
+        out.push({ kind: 'replaced', basis: 'recorded', at: s.start, span: s.id, by: s.model, of: before.model, file: f,
+          label: `${other ? 'The second model' : 'The helper agent'} rewrote ${baseName(f)}, which the first had written` });
+      }
     }
   }
   return out.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));

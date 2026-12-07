@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { estimatePdfPages } from '../pdf.js';
+import { parseSession } from '../adapters/index.js';
 
 const readJson = (p) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return null; } };
 const sessionFile = (p) => ({ path: p, text: fs.readFileSync(p, 'utf8'), meta: readJson(p.replace(/\.jsonl$/, '.meta.json')) });
@@ -22,6 +23,11 @@ export function loadSession(p) {
   const side = p.replace(/\.jsonl$/, '');
   if (fs.existsSync(side) && fs.statSync(side).isDirectory()) files.push(...walk(side).sort().map(sessionFile));
   return files;
+}
+
+/** Load session files from disk and auto-detect the harness adapter from their contents. */
+export function loadTrace(p) {
+  return parseSession(loadSession(p));
 }
 
 function joinPdfItems(items) {

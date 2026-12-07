@@ -1,7 +1,7 @@
 // The web app: the same modules as the command-line tool, run in the browser on dropped files.
 // No fetch, no upload. Statement judging needs a model, so here statements get code checks only,
 // unless the dropped file is a report.json that the command-line tool already judged.
-import { buildTrace } from '../src/adapters/claude-code.js';
+import { parseSession } from '../src/adapters/index.js';
 import { buildReport } from '../src/report.js';
 import { estimatePdfPages } from '../src/pdf.js';
 import { render } from '../src/render/page.js';
@@ -49,7 +49,7 @@ async function run() {
       docs.push({ path: f.name, pages: pages ?? undefined, note: pages ? 'The page count is an estimate made in the browser.' : 'The page count could not be worked out in the browser.' });
     } else docs.push({ path: f.name, text: await f.text() });
   }
-  const trace = buildTrace(sessions);
-  if (!trace.threads.length) return say('No Claude Code session records were found in that file.');
+  const trace = parseSession(sessions);
+  if (!trace.threads.length) return say('No supported session records (Claude Code or Codex) were found in that file.');
   render(buildReport({ trace, docs, generatedAt: new Date().toISOString(), title: docs.map((d) => d.path).join(', ') }), app);
 }

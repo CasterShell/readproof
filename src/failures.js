@@ -9,7 +9,7 @@ const KINDS = [
 
 const what = (s) => {
   const i = s.input || {};
-  const target = i.file_path || i.path || i.url || i.pattern || i.command || i.description || '';
+  const target = i.file_path || i.path || i.url || i.pattern || i.command || i.cmd || i.description || '';
   return `${s.name}${target ? ': ' + String(target).slice(0, 120) : ''}`;
 };
 
