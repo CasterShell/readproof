@@ -109,7 +109,11 @@ export function render(report, root) {
     const row = el('article', 'item claim t-' + tone);
     row.append(el('p', 'quote', c.text));
     const v = el('p', 'verdict'); v.append(el('span', 'pill t-' + tone, label));
-    v.append(el('span', 'meta', c.decidedBy === 'code' ? 'decided by a code check' : c.decidedBy ? `judged by ${c.decidedBy.slice(6)}` : 'no check ran'));
+    const meta = [
+      c.source?.kind === 'file' && c.source.file ? `written to ${c.source.file}` : null,
+      c.decidedBy === 'code' ? 'decided by a code check' : c.decidedBy ? `judged by ${c.decidedBy.slice(6)}` : 'no check ran',
+    ].filter(Boolean).join(' · ');
+    v.append(el('span', 'meta', meta));
     row.append(v);
     if (c.reason) row.append(el('p', 'detail', c.reason));
     for (const f of c.flags || []) row.append(el('p', 'note', f));

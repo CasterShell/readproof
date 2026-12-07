@@ -16,7 +16,7 @@ The result is one HTML file you can open, print or mail. No server.
 ```
 The model read 41% of lease.md (lines 1–120 of 290). A helper agent read another 140 lines; the main model only got its report. 30 lines were never loaded.
 1 step failed.
-2 of 7 statements are not supported by the document; 1 is about parts it never read.
+2 of 8 statements are not supported by the document; 1 is about parts it never read.
 A different model (model-b-large) checked the work, and 1 file was rewritten afterwards.
 ```
 
@@ -101,7 +101,7 @@ This is a small test: one judge, one labeller, one short and clear document, and
 
 - Reading a line is not the same as using it. readproof shows what was loaded, not what was understood.
 - Reading done through shell commands or web fetches is not counted as coverage. The report says when such steps mention your document.
-- Only the final answer of each turn is checked.
+- Only final answers and the last version of prose files the model wrote or edited are checked, not code files or what the model said along the way.
 - Helper-agent files record the lines read but not the file's length. Pass `--doc` to get a percentage for those.
 - PDF coverage is by page. A whole-file PDF read is confirmed against real sessions. A read by page range is built from the documented request shape and has not been confirmed against a real session. Exact page counts need `pdfjs-dist` installed; without it the count is an estimate.
 - The "replaced" finding is worked out from the order of events and is labelled as such.

@@ -17,6 +17,9 @@
       "ranges": { "type": "array", "items": { "type": "object", "required": ["from", "to", "state"], "properties": { "state": { "enum": ["never", "search", "lost", "helper", "read"] } } } } } } },
     "failures": { "type": "array", "items": { "type": "object", "required": ["kind", "label", "span"] } },
     "claims": { "type": "array", "items": { "type": "object", "required": ["id", "text", "span", "verdict"], "properties": {
+      "source": { "type": "object", "required": ["kind"], "properties": {
+        "kind": { "enum": ["answer", "file"] },
+        "file": { "type": "string", "description": "base name of the prose file the model wrote or edited" } } },
       "verdict": { "enum": ["supported", "supported_unread", "unread_part", "not_supported", "cant_tell", "not_checked"] },
       "decidedBy": { "type": ["string", "null"], "description": "\"code\", or \"judge:<name>\"" },
       "evidence": { "type": ["object", "null"] }, "flags": { "type": "array", "items": { "type": "string" } } } } },

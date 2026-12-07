@@ -1,7 +1,7 @@
 // The model's statements, checked against the document.
 // Code decides what code can decide. A judge model only gets the rest, and can never overturn a code check.
 
-import { LOADED, stateAt } from './coverage.js';
+import { LOADED, stateAt, normPath, baseName } from './coverage.js';
 
 export const VERDICTS = {
   supported: 'Supported by the document',
@@ -26,26 +26,144 @@ export function finalAnswers(trace) {
   return out;
 }
 
-/** Split an answer into single statements. Headings, questions, code and short fragments are left out. */
-export function splitClaims(text) {
-  const body = text.replace(/```[\s\S]*?```/g, ' ').replace(/^\s*\|.*\|\s*$/gm, ' ');
+const PROSE_EXT = /\.(?:md|markdown|txt|rst|adoc|org|tex)$/i;
+const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit']);
+const lf = (s) => String(s ?? '').replace(/\r\n?/g, '\n');
+
+/** Explicit prose-file allowlist: code files are left out. */
+export const isProseFile = (filePath) => PROSE_EXT.test(String(filePath || ''));
+
+const sameFile = (a, b) => {
+  const na = normPath(a), nb = normPath(b);
+  if (!na || !nb) return false;
+  return na === nb || nb.endsWith('/' + na) || na.endsWith('/' + nb) || baseName(na) === baseName(nb);
+};
+
+function replaceRange(pieces, start, end, replacement) {
+  const next = [];
+  let pos = 0, inserted = false;
+  for (const p of pieces) {
+    const pEnd = pos + p.text.length;
+    if (pEnd <= start || pos >= end) { next.push(p); }
+    else {
+      if (pos < start) next.push({ ...p, text: p.text.slice(0, start - pos) });
+      if (!inserted) { if (replacement.text) next.push(replacement); inserted = true; }
+      if (pEnd > end) next.push({ ...p, text: p.text.slice(end - pos) });
+    }
+    pos = pEnd;
+  }
+  return next;
+}
+
+function applyEdit(state, oldStr, newStr, span, order, replaceAll) {
+  const oldText = lf(oldStr), newText = lf(newStr);
+  const full = state.pieces.map((p) => p.text).join('');
+  if (oldText) {
+    const hits = [];
+    let from = 0;
+    while (true) {
+      const idx = full.indexOf(oldText, from);
+      if (idx < 0) break;
+      hits.push(idx);
+      if (!replaceAll) break;
+      from = idx + oldText.length;
+    }
+    if (hits.length) {
+      for (let i = hits.length - 1; i >= 0; i--) {
+        state.pieces = replaceRange(state.pieces, hits[i], hits[i] + oldText.length, { text: newText, span, order });
+      }
+      return;
+    }
+  }
+  if (newText) {
+    if (state.pieces.length) state.pieces.push({ text: '\n', span: null, order: -1 });
+    state.pieces.push({ text: newText, span, order });
+  }
+}
+
+function spanForRange(pieces, from, to, fallback) {
+  let pos = 0, best = null;
+  for (const p of pieces) {
+    const pEnd = pos + p.text.length;
+    if (p.span && pEnd > from && pos < to && (!best || p.order >= best.order)) best = p;
+    pos = pEnd;
+  }
+  return best ? best.span : fallback;
+}
+
+/** Reconstruct the last version of each prose file written or edited by the model, excluding input documents. */
+export function writtenFiles(trace, excluded = []) {
+  const excludedPaths = excluded.map((d) => (typeof d === 'string' ? d : d?.path || d?.name || '')).filter(Boolean);
+  const spans = trace.threads
+    .flatMap((t) => t.spans)
+    .filter((s) => s.kind === 'tool' && !s.error && WRITE_TOOLS.has(s.name) && typeof s.input?.file_path === 'string' && isProseFile(s.input.file_path))
+    .sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
+
+  const byFile = new Map();
+  spans.forEach((s, order) => {
+    const fp = s.input.file_path;
+    if (excludedPaths.some((p) => sameFile(p, fp))) return;
+    const key = normPath(fp);
+    let st = byFile.get(key);
+    if (!st) { st = { path: fp, file: baseName(fp), pieces: [], lastSpan: s }; byFile.set(key, st); }
+    st.lastSpan = s;
+    if (s.name === 'Write') {
+      const content = lf(s.input.content);
+      st.pieces = content ? [{ text: content, span: s, order }] : [];
+    } else if (s.name === 'Edit') {
+      applyEdit(st, s.input.old_string, s.input.new_string, s, order, !!s.input.replace_all);
+    } else if (s.name === 'MultiEdit' && Array.isArray(s.input.edits)) {
+      for (const e of s.input.edits) {
+        if (e && typeof e === 'object') applyEdit(st, e.old_string, e.new_string, s, order, !!e.replace_all);
+      }
+    }
+  });
+
   const out = [];
-  for (let line of body.split('\n')) {
-    line = line.trim();
+  for (const st of byFile.values()) {
+    const text = st.pieces.map((p) => p.text).join('');
+    if (!text.trim()) continue;
+    out.push({ path: st.path, file: st.file, text, span: st.lastSpan, pieces: st.pieces });
+  }
+  return out;
+}
+
+const maskBlock = (m) => m.replace(/[^\n]/g, ' ');
+
+function splitClaimsWithOffsets(text) {
+  const body = text.replace(/```[\s\S]*?```/g, maskBlock).replace(/^\s*\|.*\|\s*$/gm, maskBlock);
+  const out = [];
+  let pos = 0;
+  for (const rawLine of body.split('\n')) {
+    const lineStart = pos, lineEnd = pos + rawLine.length;
+    pos = lineEnd + 1;
+    let line = rawLine.trim();
     if (!line || /^#{1,6}\s/.test(line) || /^[-=*_]{3,}$/.test(line)) continue;
     line = line.replace(/^(?:[-*+•]|\d+[.)])\s+/, '').replace(/\*\*|__/g, '');
     // split after sentence ends, but not inside a quote and not after an abbreviation or initial ("e.g.", "J.")
     const parts = line.split(/(?<=[.!?]["”]?)\s+/);
     let buf = '';
+    let searchFrom = 0;
     for (const p of parts) {
       buf += (buf ? ' ' : '') + p;
       const openQuote = (buf.match(/"/g) || []).length % 2 === 1 || (buf.match(/“/g) || []).length > (buf.match(/”/g) || []).length;
       if (p !== parts.at(-1) && (openQuote || /(?:\b[A-Z]|\b(?:e\.g|i\.e|etc|vs|approx))\.$/.test(buf))) continue;
       const s = buf.trim(); buf = '';
-      if (s.split(/\s+/).length >= 4 && !s.endsWith('?') && !s.endsWith(':')) out.push(s);
+      if (s.split(/\s+/).length >= 4 && !s.endsWith('?') && !s.endsWith(':')) {
+        const idx = rawLine.indexOf(s, searchFrom);
+        const from = idx >= 0 ? lineStart + idx : lineStart;
+        const to = idx >= 0 ? from + s.length : lineEnd;
+        if (idx >= 0) searchFrom = idx + s.length;
+        out.push({ text: s, from, to });
+      }
     }
   }
   return out;
+}
+
+/** Split an answer into single statements. Headings, questions, code and short fragments are left out. */
+export function splitClaims(text) {
+  return splitClaimsWithOffsets(text).map((x) => x.text);
 }
 
 const norm = (s) => String(s).toLowerCase().replace(/[‘’`]/g, "'").replace(/[^a-z0-9%$€£.' ]+/g, ' ').replace(/[.']+(?=\s|$)/g, '').replace(/\s+/g, ' ').trim();
@@ -118,16 +236,28 @@ export function codeCheck(text, docs) {
   return { verdict: null, flags };
 }
 
-/** All statements from the final answers, with code verdicts applied. */
-export function extractClaims(trace, docs) {
+/** All statements from final answers and written prose files, with code verdicts applied. */
+export function extractClaims(trace, docs, { inputDocs } = {}) {
   const out = [];
   finalAnswers(trace).forEach((span, turn) => {
     for (const text of splitClaims(span.text)) {
       const c = codeCheck(text, docs);
       out.push({ id: 'c' + (out.length + 1), text, span: span.id, turn: turn + 1, model: span.model,
+        source: { kind: 'answer' },
         verdict: c.verdict || 'not_checked', decidedBy: c.decidedBy || null, reason: c.reason || '', evidence: c.evidence || null, flags: c.flags || [] });
     }
   });
+  const excluded = inputDocs ?? docs.filter((d) => d.provided !== false);
+  for (const wf of writtenFiles(trace, excluded)) {
+    const targetDocs = docs.filter((d) => !sameFile(d.path || d.name, wf.path));
+    for (const { text, from, to } of splitClaimsWithOffsets(wf.text)) {
+      const step = spanForRange(wf.pieces, from, to, wf.span);
+      const c = codeCheck(text, targetDocs);
+      out.push({ id: 'c' + (out.length + 1), text, span: step.id, turn: null, model: step.model || null,
+        source: { kind: 'file', file: wf.file },
+        verdict: c.verdict || 'not_checked', decidedBy: c.decidedBy || null, reason: c.reason || '', evidence: c.evidence || null, flags: c.flags || [] });
+    }
+  }
   return out;
 }
 
@@ -204,7 +334,7 @@ export function applyJudge(claims, docs, answers, judgeName) {
 /** A sheet for a person to fill in, without the judge's answers on it. */
 export const labelsTemplate = (report) => ({
   how: 'For each statement set "label" to supported, not_supported or cant_tell. Do this before you look at the judge\'s answers.',
-  labels: report.claims.map((c) => ({ id: c.id, text: c.text, label: '' })),
+  labels: report.claims.map((c) => ({ id: c.id, text: c.text, ...(c.source?.kind === 'file' ? { file: c.source.file } : {}), label: '' })),
 });
 
 const coarse = (v) => (v === 'supported' || v === 'supported_unread' ? 'supported' : v === 'not_supported' ? 'not_supported' : 'cant_tell');
