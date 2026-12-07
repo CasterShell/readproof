@@ -2,7 +2,7 @@
 
 import { coverage, baseName } from './coverage.js';
 import { failures, isRealFailure } from './failures.js';
-import { extractClaims } from './claims.js';
+import { extractClaims, tableRowsSkipped } from './claims.js';
 import { handoffs } from './handoffs.js';
 import { redactDeep } from './redact.js';
 
@@ -27,6 +27,7 @@ export function buildReport({ trace, docs = [], generatedAt = '', title = '' }) 
   const shell = trace.threads.flatMap((t) => t.spans).filter((s) => s.kind === 'tool' && !s.read && !s.grep && /^(Bash|PowerShell|WebFetch|exec_command|shell_command|shell|local_shell_call)$/.test(s.name));
   report.stats = {
     badLines: trace.threads.reduce((n, t) => n + (t.badLines || 0), 0),
+    tableRowsSkipped: tableRowsSkipped(trace, documents, { inputDocs: docs }),
     shellTouches: documents.map((d) => {
       const counted = new Set(d.reads.filter((r) => r.via === 'shell').map((r) => r.span));
       return { name: d.name, n: shell.filter((s) => !counted.has(s.id) && JSON.stringify(s.input).includes(d.name)).length };
@@ -134,7 +135,7 @@ export function summarize(report) {
     const bits = [`${n('not_supported')} of ${plural(claims.length, 'statement')} ${n('not_supported') === 1 || claims.length === 1 ? 'is' : 'are'} not supported by the document`];
     if (n('unread_part') + n('supported_unread')) bits.push(`${n('unread_part') + n('supported_unread')} ${n('unread_part') + n('supported_unread') === 1 ? 'is' : 'are'} about parts it never read`);
     if (n('cant_tell')) bits.push(`${n('cant_tell')} could not be decided`);
-    if (n('not_checked')) bits.push(`${n('not_checked')} ${n('not_checked') === 1 ? 'was' : 'were'} not checked (no judge model was run)`);
+    if (n('not_checked')) bits.push(`${n('not_checked')} ${n('not_checked') === 1 ? 'was' : 'were'} not checked (${report.judge ? 'no document text was available for the judge' : 'no judge model was run'})`);
     said = bits.join('; ') + '.';
   }
 
@@ -155,6 +156,8 @@ export function summarize(report) {
   else if (report.readRanges === 'estimated') nc.push('This kind of session does not record exact read ranges, so coverage is an estimate.');
   if (!report.docsProvided) nc.push('No document was provided. Unread parts are shown as blank, and a quote missing from the read parts cannot be ruled out.');
   if (!report.judge && claims.some((c) => c.verdict === 'not_checked')) nc.push('No judge model was run. Only quotes and line or page references were checked, by code.');
+  if (report.judge && n('not_checked')) nc.push(`The judge could not check ${plural(n('not_checked'), 'statement')} because no document text was available.`);
+  if (report.stats.tableRowsSkipped) nc.push(`${plural(report.stats.tableRowsSkipped, 'table row')} in Markdown tables ${report.stats.tableRowsSkipped === 1 ? 'was' : 'were'} not checked.`);
   if (report.judge && !report.calibration?.[report.judge]) nc.push(`The judge (${report.judge}) has not been compared with a person's own labels, so its error rate is unknown. A judge is another model and can be wrong.`);
   if (report.judge && report.calibration?.[report.judge]) nc.push(calibrationSentence(report.judge, report.calibration[report.judge], docs));
   if (report.judgeCut) nc.push('The documents were too long to show the judge in full, so some statements were judged against the first part only.');

@@ -50,7 +50,12 @@ export function parseThread(file) {
     th.agentId ??= o.agentId ?? null;
     th.cwd ||= o.cwd || '';
 
-    if (o.type === 'system' && /compact/i.test(o.subtype || '')) { add({ kind: 'compaction', start: t, end: t }); continue; }
+    const addCompaction = (time) => {
+      const prev = th.spans.at(-1);
+      if (prev && prev.kind === 'compaction') return;
+      add({ kind: 'compaction', start: time, end: time });
+    };
+    if (o.type === 'system' && /compact/i.test(o.subtype || '')) { addCompaction(t); continue; }
     const msg = o.message;
     if (!msg || typeof msg !== 'object') continue;
     const role = msg.role || o.type;
@@ -69,7 +74,7 @@ export function parseThread(file) {
         const text = b.text || '';
         if (!text.trim()) continue;
         if (role === 'assistant') add({ kind: 'text', start: t, end: t, model, text, advisor: o.advisorModel || null });
-        else if (o.isCompactSummary) add({ kind: 'compaction', start: t, end: t });
+        else if (o.isCompactSummary) addCompaction(t);
         else if (/^\[Request interrupted by user/.test(text.trim())) add({ kind: 'interrupt', start: t, end: t });
         else if (!o.isMeta && !isWrapper(text)) add({ kind: 'user', start: t, end: t, text });
       } else if (b.type === 'thinking') {

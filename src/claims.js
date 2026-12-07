@@ -1,7 +1,7 @@
 // The model's statements, checked against the document.
 // Code decides what code can decide. A judge model only gets the rest, and can never overturn a code check.
 
-import { LOADED, stateAt, normPath, baseName } from './coverage.js';
+import { LOADED, stateAt, normPath, baseName, pathMatch } from './coverage.js';
 
 export const VERDICTS = {
   supported: 'Supported by the document',
@@ -33,11 +33,7 @@ const lf = (s) => String(s ?? '').replace(/\r\n?/g, '\n');
 /** Explicit prose-file allowlist: code files are left out. */
 export const isProseFile = (filePath) => PROSE_EXT.test(String(filePath || ''));
 
-const sameFile = (a, b) => {
-  const na = normPath(a), nb = normPath(b);
-  if (!na || !nb) return false;
-  return na === nb || nb.endsWith('/' + na) || na.endsWith('/' + nb) || baseName(na) === baseName(nb);
-};
+const sameFile = (a, b) => pathMatch(a, b) > 0;
 
 function replaceRange(pieces, start, end, replacement) {
   const next = [];
@@ -141,7 +137,7 @@ function splitClaimsWithOffsets(text) {
     if (!line || /^#{1,6}\s/.test(line) || /^[-=*_]{3,}$/.test(line)) continue;
     line = line.replace(/^(?:[-*+•]|\d+[.)])\s+/, '').replace(/\*\*|__/g, '');
     // split after sentence ends, but not inside a quote and not after an abbreviation or initial ("e.g.", "J.")
-    const parts = line.split(/(?<=[.!?]["”]?)\s+/);
+    const parts = line.split(/(?<=[.!?]["”]?)\s+(?![a-z])/);
     let buf = '';
     let searchFrom = 0;
     for (const p of parts) {
@@ -161,12 +157,26 @@ function splitClaimsWithOffsets(text) {
   return out;
 }
 
+/** How many Markdown table rows (outside code blocks) the text holds. They are left out of the statements, so the report says so. */
+export function countTableRows(text) {
+  const body = lf(text).replace(/```[\s\S]*?```/g, maskBlock);
+  return body.split('\n').filter((l) => /^\s*\|.*\|\s*$/.test(l) && !/^\s*\|[\s:|-]+\|\s*$/.test(l)).length;
+}
+
+/** Table rows left unchecked in the answers and written files that statements are taken from. */
+export function tableRowsSkipped(trace, docs, { inputDocs } = {}) {
+  const excluded = inputDocs ?? docs.filter((d) => d.provided !== false);
+  return finalAnswers(trace).reduce((n, s) => n + countTableRows(s.text), 0)
+    + writtenFiles(trace, excluded).reduce((n, wf) => n + countTableRows(wf.text), 0);
+}
+
 /** Split an answer into single statements. Headings, questions, code and short fragments are left out. */
 export function splitClaims(text) {
   return splitClaimsWithOffsets(text).map((x) => x.text);
 }
 
-const norm = (s) => String(s).toLowerCase().replace(/[‘’`]/g, "'").replace(/[^a-z0-9%$€£.' ]+/g, ' ').replace(/[.']+(?=\s|$)/g, '').replace(/\s+/g, ' ').trim();
+// Letters and numbers of every script are kept, so a quote in Chinese, Russian or Arabic is compared, not emptied out.
+const norm = (s) => String(s).toLowerCase().replace(/[‘’`]/g, "'").replace(/[^\p{L}\p{M}\p{N}%$€£.' ]+/gu, ' ').replace(/[.']+(?=\s|$)/g, '').replace(/\s+/g, ' ').trim();
 
 /** Normalised text of a document with a way back from a character position to a line or page number. */
 function indexDoc(doc) {
@@ -182,25 +192,50 @@ const unitSpan = (unit, a, b) => (a === b ? `${unit} ${a}` : `${unit}s ${a}–${
 const allLoaded = (doc, from, to) => { for (let n = from; n <= to; n++) if (!LOADED.has(stateAt(doc, n))) return false; return true; };
 const allRead = (doc, from, to) => { for (let n = from; n <= to; n++) if (stateAt(doc, n) !== 'read') return false; return true; };
 
+/** True when a statement is just a quote (with optional short framing before it), not a quote carrying an extra claim. */
+function isQuoteOnly(text, quoteMatches) {
+  if (!quoteMatches.length) return false;
+  const first = quoteMatches[0];
+  const last = quoteMatches.at(-1);
+  const before = text.slice(0, first.index).replace(/[\s:;,—–\-()[\]]+/g, ' ').trim();
+  const after = text.slice(last.index + last[0].length).replace(/[\s.!?;,)\]]+/g, ' ').trim();
+  if (after) return false;
+  if (quoteMatches.length > 1) {
+    for (let i = 0; i + 1 < quoteMatches.length; i++) {
+      const between = text.slice(quoteMatches[i].index + quoteMatches[i][0].length, quoteMatches[i + 1].index)
+        .replace(/[\s,;—–\-]+/g, ' ').trim();
+      if (between && !/^(?:and|or)$/i.test(between)) return false;
+    }
+  }
+  const beforeWords = before ? before.split(/\s+/).length : 0;
+  return beforeWords <= 6;
+}
+
 /** Code checks for one statement. Returns a verdict when code can decide, else flags for the judge and the reader. */
 export function codeCheck(text, docs) {
   const checkable = docs.filter((d) => d.kind === 'text' || d.kind === 'pdf');
   const flags = [];
 
-  // 1. A statement that points at lines or pages the model never loaded.
-  const ref = text.match(/\b(line|page)s?\s+(\d+)(?:\s*(?:-|–|to|through)\s*(\d+))?/i);
-  if (ref) {
+  // 1. Every line or page reference is checked: out-of-range refs are not supported; unread refs are unread_part.
+  for (const ref of text.matchAll(/\b(line|page)s?\s+(\d+)(?:\s*(?:-|–|to|through)\s*(\d+))?/gi)) {
     const unit = ref[1].toLowerCase(), from = +ref[2], to = +(ref[3] || ref[2]);
     const pool = docs.filter((d) => d.unit === unit && d.total != null);
     const named = pool.filter((d) => text.toLowerCase().includes(d.name.toLowerCase()));
     const doc = named[0] || (pool.length === 1 ? pool[0] : null);
-    if (doc && from >= 1 && to >= from && to <= doc.total && !allLoaded(doc, from, to))
+    if (!doc) continue;
+    if (from < 1 || to < from || to > doc.total) {
+      return { verdict: 'not_supported', decidedBy: 'code', evidence: null,
+        reason: `It speaks about ${unitSpan(unit, from, to)} of ${doc.name}, which has ${doc.total} ${unit}${doc.total === 1 ? '' : 's'}.` };
+    }
+    if (!allLoaded(doc, from, to)) {
       return { verdict: 'unread_part', decidedBy: 'code', evidence: { doc: doc.name, from, to },
         reason: `It speaks about ${unit}${to > from ? 's' : ''} ${from}${to > from ? '–' + to : ''} of ${doc.name}, which it never loaded.` };
+    }
   }
 
   // 2. Quoted words must exist in the document.
-  const quotes = [...text.matchAll(/"([^"\n]{20,})"|“([^”\n]{20,})”/g)].map((m) => m[1] || m[2]);
+  const quoteMatches = [...text.matchAll(/"([^"\n]{20,})"|“([^”\n]{20,})”/g)];
+  const quotes = quoteMatches.map((m) => m[1] || m[2]);
   // Every quote is checked; the worst result decides, so one real quote cannot hide an invented one.
   const indexes = checkable.map((d) => [d, indexDoc(d)]);
   const complete = checkable.length > 0 && indexes.every(([, ix]) => ix && ix.complete);
@@ -229,7 +264,6 @@ export function codeCheck(text, docs) {
         : `The quoted words are in ${hit.doc.name} at ${unitSpan(u, hit.from, hit.to)}, but it never loaded that part.` };
     if (!best || (res.verdict === 'supported_unread' && best.verdict === 'supported')) best = res;
   }
-  if (best && !flags.length) return best;
 
   // 3. Numbers that appear nowhere in the document: a hint, not a verdict (a count or a sum can be worked out).
   const known = indexes.filter(([, ix]) => ix);
@@ -239,6 +273,12 @@ export function codeCheck(text, docs) {
     const nums = [...new Set((text.match(/\d[\d,]*(?:\.\d+)?/g) || []).map((n) => n.replace(/,/g, '')).filter((n) => n.replace(/\D/g, '').length >= 2))];
     const missing = nums.filter((n) => !hay.includes(n));
     if (missing.length) flags.push(`The number${missing.length > 1 ? 's' : ''} ${missing.join(', ')} ${missing.length > 1 ? 'do' : 'does'} not appear in the document (may be worked out, may be invented).`);
+  }
+
+  if (best) {
+    if (best.verdict === 'supported_unread') return { ...best, flags };
+    if (!flags.length && isQuoteOnly(text, quoteMatches)) return best;
+    flags.unshift(best.reason);
   }
   return { verdict: null, flags };
 }
@@ -273,9 +313,10 @@ export const JUDGE_EVIDENCE_CAP = 150_000;
 /** The prompt for a judge model: only statements no code check settled. */
 export function judgePrompt(claims, docs) {
   const open = claims.filter((c) => c.decidedBy !== 'code');
+  const readable = docs.filter((x) => (x.kind === 'text' || x.kind === 'pdf') && x.lines && indexDoc(x));
+  if (!open.length || !readable.length) return { prompt: '', ids: [], cut: false };
   let cut = false;
   let evidence = '';
-  const readable = docs.filter((x) => (x.kind === 'text' || x.kind === 'pdf') && x.lines && indexDoc(x));
   const hasPdf = readable.some((x) => x.kind === 'pdf');
   for (const d of readable) {
     const unit = d.unit || 'line';
@@ -332,6 +373,11 @@ export function parseJudgeReply(raw) {
 /** Merge judge answers into the claims. Code verdicts stay. Whether the supporting lines were read is decided by code. */
 export function applyJudge(claims, docs, answers, judgeName) {
   const byId = new Map((answers || []).map((a) => [a.id, a]));
+  const readable = docs.filter((x) => (x.kind === 'text' || x.kind === 'pdf') && x.lines && indexDoc(x));
+  const hasAllLines = (doc, from, to) => {
+    for (let n = from; n <= to; n++) if (doc.lines[n - 1] == null) return false;
+    return true;
+  };
   for (const c of claims) {
     if (c.decidedBy === 'code') continue;
     const a = byId.get(c.id);
@@ -339,9 +385,10 @@ export function applyJudge(claims, docs, answers, judgeName) {
     if (!a) { c.verdict = 'cant_tell'; c.reason = 'The judge gave no usable answer for this statement.'; continue; }
     c.verdict = a.verdict; c.reason = String(a.reason || '').slice(0, 500);
     if (a.verdict === 'supported') {
-      const doc = docs.find((d) => d.name === a.doc) || (docs.length === 1 ? docs[0] : null);
-      const from = +a.from, to = +a.to;
-      if (doc && doc.total && from >= 1 && to >= from && to <= doc.total) {
+      const doc = readable.find((d) => d.name === a.doc) || (readable.length === 1 && !a.doc ? readable[0] : null);
+      const from = typeof a.from === 'number' ? a.from : Number(a.from);
+      const to = typeof a.to === 'number' ? a.to : Number(a.to);
+      if (doc && doc.total && Number.isInteger(from) && Number.isInteger(to) && from >= 1 && to >= from && to <= doc.total && hasAllLines(doc, from, to)) {
         c.evidence = { doc: doc.name, from, to };
         if (!allLoaded(doc, from, to)) c.verdict = 'supported_unread';
       } else { c.verdict = 'cant_tell'; c.reason = `The judge said "supported" but named no valid ${doc?.unit === 'page' ? 'pages' : 'lines'}. ${c.reason}`; }
