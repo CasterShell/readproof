@@ -2,6 +2,8 @@
 
 **What did the model actually read?**
 
+**[See an example report](https://castershell.github.io/readproof/examples/lease-demo.html)** (made from an invented session) · **[Check a session in your browser](https://castershell.github.io/readproof/web/)** (nothing is uploaded)
+
 You gave an AI model a document and it gave you an answer. readproof takes the recording of that session and shows, in plain words:
 
 1. **How much of the document it read.** Line by line, or page by page for PDFs.

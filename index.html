@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'">
+<meta name="description" content="readproof shows how much of a document an AI model actually read, where it failed, what it said that the document does not support, and where another model checked its work.">
+<title>readproof: what did the model actually read?</title>
+<link rel="stylesheet" href="./src/render/style.css">
+</head>
+<body>
+<main>
+  <header>
+    <p class="eyebrow">readproof</p>
+    <h1>What did the model actually read?</h1>
+    <p class="meta">An AI model was given a document and wrote an answer. readproof reads the recording of that session and shows how much of the document the model loaded, where it failed, what it said that the document does not support, and where another model checked its work.</p>
+  </header>
+  <section class="cards">
+    <a class="card" href="./examples/lease-demo.html">
+      <h2>See an example report</h2>
+      <p>A model was asked to summarize a 290-line lease. The session and the lease are invented; the report is real output.</p>
+    </a>
+    <a class="card" href="./web/">
+      <h2>Check a session of your own</h2>
+      <p>Drop a Claude Code session file and its document onto a page. Everything is worked out in your browser and nothing is uploaded.</p>
+    </a>
+    <a class="card" href="https://github.com/CasterShell/readproof">
+      <h2>Get the code</h2>
+      <p>Open source under the MIT licence, with a command-line tool that can also ask a judge model about each statement.</p>
+    </a>
+  </section>
+</main>
+</body>
+</html>
