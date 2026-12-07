@@ -268,3 +268,35 @@ test('cli: writes the page and prints the four sentences; a judge from a config 
   const bad = spawnSync(process.execPath, ['bin/readproof.mjs', 'report', 'nope.jsonl'], { encoding: 'utf8' });
   assert.equal(bad.status, 2);
 });
+
+test('package: package.json declares bin, files, engines and repository', () => {
+  const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+  assert.equal(pkg.bin?.readproof, 'bin/readproof.mjs');
+  assert.ok(Array.isArray(pkg.files) && pkg.files.length > 0, 'package.json must set a files allowlist');
+  assert.ok(pkg.engines?.node, 'package.json must set engines.node');
+  const repoUrl = typeof pkg.repository === 'string' ? pkg.repository : pkg.repository?.url;
+  assert.match(String(repoUrl || ''), /github\.com\/CasterShell\/readproof/);
+});
+
+test('package: bin/readproof.mjs uses Unix LF line endings so npx works on Linux and macOS', () => {
+  const raw = fs.readFileSync('bin/readproof.mjs', 'utf8');
+  assert.ok(raw.startsWith('#!/usr/bin/env node\n'), 'shebang must end with LF, not CRLF');
+  assert.ok(!raw.includes('\r'), 'bin/readproof.mjs must not contain CR characters');
+});
+
+test('package: npm pack includes runtime files and excludes demos, fixtures, tests and web files', () => {
+  const r = process.platform === 'win32'
+    ? spawnSync('cmd.exe', ['/d', '/s', '/c', 'npm.cmd', 'pack', '--dry-run', '--json'], { encoding: 'utf8' })
+    : spawnSync('npm', ['pack', '--dry-run', '--json'], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const [pack] = JSON.parse(r.stdout);
+  const paths = pack.files.map((f) => f.path);
+  for (const needed of ['bin/readproof.mjs', 'src/report.js', 'src/adapters/claude-code.js', 'src/node/html.js', 'src/render/page.js', 'src/render/style.css', 'readproof.example.json', 'README.md', 'LICENSE']) {
+    assert.ok(paths.includes(needed), `expected tarball to include ${needed}`);
+  }
+  const forbiddenPrefixes = ['examples/', 'fixtures/', 'test/', 'web/', '.claude/', 'demo/', 'schema/'];
+  const forbiddenFiles = new Set(['.nojekyll', 'index.html', 'CONTRIBUTING.md', '.gitattributes']);
+  for (const p of paths) {
+    assert.ok(!forbiddenPrefixes.some((pre) => p.startsWith(pre)) && !forbiddenFiles.has(p), `unexpected file in npm tarball: ${p}`);
+  }
+});
