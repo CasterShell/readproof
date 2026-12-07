@@ -122,7 +122,7 @@ This is a small test: one judge, one labeller, one short and clear document, and
 - Common shell read commands (`cat`, `head`, `tail`, `sed -n`, `type`, `Get-Content`) are counted when their output confirms what was shown, and are marked as worked out from the command rather than recorded exactly. Other shell commands and web fetches are not counted; the report says when they mention your document.
 - Only final answers and the last version of prose files the model wrote or edited are checked, not code files or what the model said along the way.
 - Helper-agent files record the lines read but not the file's length. Pass `--doc` to get a percentage for those.
-- PDF coverage is by page. A whole-file PDF read is confirmed against real sessions. A read by page range is built from the documented request shape and has not been confirmed against a real session. Exact page counts need `pdfjs-dist` installed; without it the count is an estimate.
+- PDF coverage is by page. A whole-file PDF read is confirmed against real sessions. A read by page range is built from the documented request shape and has not been confirmed against a real session. Exact page counts and PDF text checking need `pdfjs-dist` installed on the command line; without it the count is an estimate and PDF statements are not checked against the text.
 - The "replaced" finding is worked out from the order of events and is labelled as such.
 
 ## Other agent tools

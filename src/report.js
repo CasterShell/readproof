@@ -97,7 +97,8 @@ export function summarize(report) {
     const shellNote = !hasShell ? '' : onlyShell
       ? ' Coverage was worked out from shell commands, not recorded exactly.'
       : ' Part of this coverage was worked out from shell commands, not recorded exactly.';
-    if (d.total == null) return d.pctLoaded === 100 ? `The model loaded all of ${d.name}.`
+    if (d.total == null) return d.pctLoaded === 100
+      ? (d.pctMain === 100 ? `The model loaded all of ${d.name}.` : `The session loaded all of ${d.name}, though not by the main model in full memory.`)
       : `The model read ${unit}s ${d.ranges.filter((r) => r.state !== 'never').map(span).join(', ')} of ${d.name}; the total is unknown.`;
     const mine = d.ranges.filter((r) => r.state === 'read');
     if (d.totalKnown === false) {
@@ -155,6 +156,10 @@ export function summarize(report) {
   if (shellDocs.length) nc.push(`Coverage for ${shellDocs.map((d) => d.name).join(', ')} includes reading worked out from shell commands, not recorded exactly.`);
   for (const t of report.stats.shellTouches || []) nc.push(`${plural(t.n, 'shell or web step')} mentioned ${t.name}. Reading done that way is not counted as coverage.`);
   if (docs.some((d) => d.kind === 'pdf')) nc.push('For PDFs, coverage is by page. Whether the model took in every word on a page is not known.');
+  for (const d of docs.filter((x) => x.kind === 'pdf' && x.textStatus === 'empty'))
+    nc.push(`No text could be extracted from ${d.name} (it may be scanned images), so statements were not checked against its text.`);
+  for (const d of docs.filter((x) => x.kind === 'pdf' && !x.lines && x.textStatus !== 'empty'))
+    nc.push(`Text was not extracted from ${d.name}, so statements were not checked against its text. Install pdfjs-dist to check PDF text on the command line.`);
   nc.push('Reading a line is not the same as using it. This report shows what was loaded, not what was understood.');
   if (report.stats.badLines) nc.push(`${plural(report.stats.badLines, 'line')} of the session file could not be read.`);
   if (report.stats.secretsRemoved) nc.push(`${plural(report.stats.secretsRemoved, 'thing')} that looked like a password or key ${report.stats.secretsRemoved === 1 ? 'was' : 'were'} removed. Others may remain: check before you share this report.`);

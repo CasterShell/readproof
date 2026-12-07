@@ -12,15 +12,17 @@ export const LOADED = new Set(['read', 'helper', 'lost']);
 
 const splitLines = (text) => { const l = text.replace(/\r\n?/g, '\n').split('\n'); if (l.length > 1 && l.at(-1) === '') l.pop(); return l; };
 
-function parsePages(spec) {
-  if (!spec) return null;
+export function parsePages(spec) {
+  if (spec == null || !String(spec).trim()) return null;
   const out = new Set();
   for (const part of String(spec).split(',')) {
     const m = part.trim().match(/^(\d+)(?:\s*-\s*(\d+))?$/);
     if (!m) continue;
-    for (let i = +m[1]; i <= +(m[2] || m[1]) && out.size < 5000; i++) out.add(i);
+    const a = +m[1], b = +(m[2] ?? m[1]);
+    if (a < 1 || b < a) continue;
+    for (let i = a; i <= b && out.size < 5000; i++) out.add(i);
   }
-  return out;
+  return out.size ? out : null;
 }
 
 function runs(states) {
@@ -73,7 +75,7 @@ export function coverage(trace, docs = []) {
   return wanted.map(({ doc, recs }) => {
     const reads = recs.flatMap((r) => r.reads).sort((a, b) => (a.at < b.at ? -1 : 1));
     const hits = recs.flatMap((r) => r.hits);
-    const out = { path: recs[0]?.path || doc.path, name: baseName(doc.path), provided: doc.text != null || doc.pages != null,
+    const out = { path: recs[0]?.path || doc.path, name: baseName(doc.path), provided: doc.text != null || doc.pages != null || doc.pageCount != null,
       notes: doc.note ? [doc.note] : [], reads: [] };
 
     if (/\.pdf$/i.test(doc.path) || reads.some((r) => r.pdf)) {
@@ -140,24 +142,50 @@ export function coverage(trace, docs = []) {
 }
 
 function pdfCoverage(out, doc, reads) {
-  const total = Number.isFinite(doc.pages) ? doc.pages : null;
+  const pageText = Array.isArray(doc.pages) ? doc.pages.map((p) => (p == null ? null : String(p))) : null;
+  const total = Number.isFinite(doc.pageCount) ? doc.pageCount
+    : Number.isFinite(doc.pages) ? doc.pages
+      : pageText ? pageText.length : null;
+  const hasText = !!(pageText && pageText.some((p) => p && p.trim()));
+  const textStatus = hasText ? 'extracted' : pageText ? 'empty' : 'none';
+  if (textStatus === 'empty') {
+    out.notes.push('No text could be extracted from this PDF (it may be scanned images). Quotes and statements could not be checked against its text.');
+  }
   const states = new Array(total ?? 0).fill('never');
   let whole = false;
+  let wholeState = 'never';
   const seen = new Map();
   for (const r of reads) {
+    if (r.pages == null) {
+      whole = true;
+      if (RANK[r.state] > RANK[wholeState]) wholeState = r.state;
+      if (total) {
+        for (let i = 0; i < total; i++) if (RANK[r.state] > RANK[states[i]]) states[i] = r.state;
+      }
+      continue;
+    }
     const pages = parsePages(r.pages);
-    if (!pages) { whole = true; if (total) states.fill(r.state); continue; }
+    if (!pages) continue;
     for (const p of pages) {
       if (!seen.has(p) || RANK[r.state] > RANK[seen.get(p)]) seen.set(p, r.state);
       if (total && p <= total && RANK[r.state] > RANK[states[p - 1]]) states[p - 1] = r.state;
     }
   }
-  const base = { ...out, kind: 'pdf', unit: 'page', total, lines: null };
+  const base = { ...out, kind: 'pdf', unit: 'page', total, lines: hasText ? pageText : null, textStatus };
   if (total == null) {
-    out.notes.push(whole ? 'The session read this PDF without naming pages, so it loaded the whole file.'
-      : 'Total page count is unknown. Provide the PDF to get a percentage.');
+    if (whole) {
+      out.notes.push(wholeState === 'read'
+        ? 'The session read this PDF without naming pages, so it loaded the whole file.'
+        : wholeState === 'helper'
+          ? 'A helper agent read this PDF without naming pages, so it loaded the whole file; the main model only got its report.'
+          : 'The session read this PDF without naming pages before its memory was summarized, so it loaded the whole file, though detail may be forgotten.');
+    } else {
+      out.notes.push('Total page count is unknown. Provide the PDF to get a percentage.');
+    }
     const pagesRead = [...seen.keys()].sort((a, b) => a - b);
-    return { ...base, counts: null, pctMain: whole ? 100 : null, pctLoaded: whole ? 100 : null,
+    const anyMain = [...seen.values()].includes('read');
+    const pctMain = whole ? (wholeState === 'read' ? 100 : anyMain ? null : 0) : null;
+    return { ...base, counts: null, pctMain, pctLoaded: whole ? 100 : null,
       ranges: runs(pagesRead.length ? Array.from({ length: pagesRead.at(-1) }, (_, i) => seen.get(i + 1) || 'never') : []) };
   }
   const count = (st) => states.filter((s) => s === st).length;
