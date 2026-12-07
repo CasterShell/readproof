@@ -18,7 +18,7 @@ export function buildReport({ trace, docs = [], generatedAt = '', title = '' }) 
   const report = {
     version: REPORT_VERSION, generatedAt, title, harness: trace.harness, readRanges: trace.capabilities.readRanges,
     docsProvided: docs.length > 0, judge: null, calibration: null,
-    documents, failures: failures(trace), claims: extractClaims(trace, documents), handoffs: handoffs(trace),
+    documents, failures: failures(trace), claims: extractClaims(trace, documents, { inputDocs: docs }), handoffs: handoffs(trace),
     timeline: trace.threads.map((t) => ({ id: t.id, kind: t.kind, start: t.start, end: t.end, models: t.models,
       label: t.kind === 'main' ? 'Main model' : t.description || t.agentType || 'Helper agent' })),
     proof: {}, summary: null, notChecked: [], stats: {},
@@ -138,7 +138,7 @@ export function summarize(report) {
   if (report.judge && !report.calibration?.[report.judge]) nc.push(`The judge (${report.judge}) has not been compared with a person's own labels, so its error rate is unknown. A judge is another model and can be wrong.`);
   if (report.judge && report.calibration?.[report.judge]) nc.push(calibrationSentence(report.judge, report.calibration[report.judge], docs));
   if (report.judgeCut) nc.push('The documents were too long to show the judge in full, so some statements were judged against the first part only.');
-  nc.push('Only the final answer of each turn was checked, not what the model said along the way.');
+  nc.push('Only final answers and the last version of prose files the model wrote or edited were checked, not code files or what the model said along the way.');
   for (const t of report.stats.shellTouches || []) nc.push(`${plural(t.n, 'shell or web step')} mentioned ${t.name}. Reading done that way is not counted as coverage.`);
   if (docs.some((d) => d.kind === 'pdf')) nc.push('For PDFs, coverage is by page. Whether the model took in every word on a page is not known.');
   nc.push('Reading a line is not the same as using it. This report shows what was loaded, not what was understood.');

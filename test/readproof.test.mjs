@@ -9,6 +9,7 @@ import { makeDemo, MAIN_MODEL, CHECK_MODEL } from '../fixtures/make-demo.mjs';
 import { buildTrace } from '../src/adapters/claude-code.js';
 import { buildReport, summarize } from '../src/report.js';
 import { splitClaims, codeCheck, judgePrompt, parseJudgeReply, applyJudge, labelsTemplate, agreement } from '../src/claims.js';
+import { render } from '../src/render/page.js';
 import { coverage } from '../src/coverage.js';
 import { redactText } from '../src/redact.js';
 import { estimatePdfPages } from '../src/pdf.js';
@@ -117,7 +118,7 @@ test('failures: the missing file is found and described in plain words', async (
 
 test('claims: code catches the invented quote, the real quote and the unread lines', async () => {
   const { report } = await fresh();
-  assert.equal(report.claims.length, 7);
+  assert.equal(report.claims.length, 8);
   assert.equal(claim(report, /repaint/).verdict, 'not_supported');
   assert.equal(claim(report, /repaint/).decidedBy, 'code');
   const real = claim(report, /"Either party/);
@@ -125,6 +126,11 @@ test('claims: code catches the invented quote, the real quote and the unread lin
   assert.equal(claim(report, /Lines 265-275/).verdict, 'unread_part');
   assert.equal(claim(report, /Pets/).verdict, 'not_checked');
   assert.ok(claim(report, /Pets/).flags.some((f) => /300/.test(f)), 'a number missing from the document is flagged, not judged');
+  const fileClaims = report.claims.filter((c) => c.source?.kind === 'file');
+  assert.equal(fileClaims.length, 1);
+  assert.equal(fileClaims[0].source.file, 'summary.md');
+  assert.match(fileClaims[0].text, /Fees: late fee, cleaning fee/);
+  assert.ok(report.proof[fileClaims[0].span]);
 });
 
 test('claims: a real quote from a part nobody loaded is "supported, but unread"', async () => {
@@ -162,7 +168,7 @@ test('claims: splitting keeps statements and drops headings, questions and code'
 test('judge: only open statements are sent, code verdicts survive, and "read or not" is decided by code', async () => {
   const { report } = await fresh();
   const { prompt, ids } = judgePrompt(report.claims, report.documents);
-  assert.equal(ids.length, 3);
+  assert.equal(ids.length, 4);
   assert.ok(!prompt.split('=== STATEMENTS ===')[1].includes('repaint'));
   const r = spawnSync(process.execPath, [fakeJudge], { input: prompt, encoding: 'utf8' });
   applyJudge(report.claims, report.documents, parseJudgeReply(r.stdout), 'fake');
@@ -171,7 +177,7 @@ test('judge: only open statements are sent, code verdicts survive, and "read or 
   assert.equal(claim(report, /Pets/).verdict, 'not_supported');
   assert.equal(claim(report, /Pets/).decidedBy, 'judge:fake');
   assert.equal(claim(report, /repaint/).decidedBy, 'code');
-  assert.match(report.summary.said, /^2 of 7 statements are not supported/);
+  assert.match(report.summary.said, /^2 of 8 statements are not supported/);
   assert.ok(report.notChecked.some((n) => /not been compared with a person/.test(n)));
 });
 
@@ -492,7 +498,7 @@ test('cli: writes the page and prints the four sentences; a judge from a config 
   const r = spawnSync(process.execPath, [cli, 'report', demo.session, '--doc', demo.lease, '--judge', 'fake', '--config', cfg, '--out', out, '--json', json], { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /read 41% of lease\.md/);
-  assert.match(r.stdout, /2 of 7 statements are not supported/);
+  assert.match(r.stdout, /2 of 8 statements are not supported/);
   assert.ok(fs.statSync(out).size > 5000);
   assert.equal(JSON.parse(fs.readFileSync(json, 'utf8')).judge, 'fake');
   const bad = spawnSync(process.execPath, [cli, 'report', path.join(dir, 'nope.jsonl')], { encoding: 'utf8' });
@@ -615,4 +621,249 @@ test('cli: agreement records provenance and rejects invalid labels; report uses 
   assert.equal(rep2.status, 0, rep2.stderr);
   const r2 = JSON.parse(fs.readFileSync(r2Json, 'utf8'));
   assert.ok(r2.notChecked.some((n) => /Measured on lease\.md/.test(n)));
+});
+
+const leaseDoc = () => ({ path: 'C:/work/lease/lease.md', text: fs.readFileSync(demo.lease, 'utf8') });
+
+function makeSession(steps) {
+  let n = 0, clock = Date.parse('2026-01-15T09:00:00.000Z');
+  const tick = () => new Date((clock += 5000)).toISOString();
+  const rows = [];
+  for (const st of steps) {
+    if (st.say) {
+      rows.push({ type: 'assistant', sessionId: 's1', timestamp: tick(), message: { role: 'assistant', model: st.model || 'm', content: [{ type: 'text', text: st.say }] } });
+    } else if (st.tool) {
+      const id = `t_${++n}`;
+      rows.push({ type: 'assistant', sessionId: 's1', timestamp: tick(), message: { role: 'assistant', model: st.model || 'm', content: [{ type: 'tool_use', id, name: st.tool, input: st.input }] } });
+      rows.push({ type: 'user', sessionId: 's1', timestamp: tick(), toolUseResult: st.toolUseResult,
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: st.output ?? 'ok', ...(st.error ? { is_error: true } : {}) }] } });
+    }
+  }
+  return buildTrace([{ path: 's1.jsonl', text: rows.map((r) => JSON.stringify(r)).join('\n') }]);
+}
+
+test('written files: prose file statements written via Write are checked and linked to their step', () => {
+  const doc = leaseDoc();
+  const lines = doc.text.split('\n');
+  const trace = makeSession([
+    {
+      tool: 'Read',
+      input: { file_path: doc.path, limit: 120 },
+      output: lines.slice(0, 120).map((l, i) => `${i + 1}\t${l}`).join('\n'),
+      toolUseResult: { type: 'text', file: { filePath: doc.path, content: lines.slice(0, 120).join('\n'), numLines: 120, startLine: 1, totalLines: 290 } },
+    },
+    {
+      tool: 'Write',
+      input: {
+        file_path: 'C:/work/lease/summary.md',
+        content: [
+          '# Lease summary',
+          '',
+          '- The lease states: "Either party may end this lease with 60 days written notice."',
+          '- The lease states: "The tenant must repaint all walls before leaving the unit."',
+          '- Lines 265-275 of lease.md cover early termination by the landlord.',
+          '- Pets are allowed with a 300 EUR deposit.',
+        ].join('\n'),
+      },
+      output: 'File created successfully.',
+    },
+    { say: 'Done.' },
+  ]);
+  const report = buildReport({ trace, docs: [doc] });
+  const invented = claim(report, /repaint/);
+  assert.ok(invented, 'invented quote in summary.md should be extracted');
+  assert.equal(invented.verdict, 'not_supported');
+  assert.equal(invented.decidedBy, 'code');
+  assert.deepEqual(invented.source, { kind: 'file', file: 'summary.md' });
+  assert.ok(report.proof[invented.span], 'written-file claim must link to a recorded step in report.proof');
+  assert.equal(report.proof[invented.span].name, 'Write');
+  assert.equal(claim(report, /"Either party/).verdict, 'supported');
+  assert.equal(claim(report, /Lines 265-275/).verdict, 'unread_part');
+  assert.ok(claim(report, /Pets/).flags.some((f) => /300/.test(f)));
+});
+
+test('written files: Edit and MultiEdit use only the last version, failed edits are ignored, and edit-only files check new text', () => {
+  const doc = leaseDoc();
+  const trace = makeSession([
+    {
+      tool: 'Write',
+      input: {
+        file_path: 'C:/work/lease/summary.md',
+        content: [
+          'The lease states: "The tenant must repaint all walls before leaving the unit."',
+          'The notice period is 60 days for either party.',
+        ].join('\n'),
+      },
+    },
+    {
+      tool: 'Edit',
+      input: {
+        file_path: 'C:/work/lease/summary.md',
+        old_string: 'The lease states: "The tenant must repaint all walls before leaving the unit."',
+        new_string: 'The lease states: "The landlord supplies free furniture for every tenant."',
+      },
+    },
+    {
+      tool: 'Edit',
+      input: {
+        file_path: 'C:/work/lease/summary.md',
+        old_string: 'The notice period is 60 days for either party.',
+        new_string: 'The lease states: "The building has a rooftop swimming pool for tenants."',
+      },
+      error: true,
+      output: 'Error: edit failed',
+    },
+    {
+      tool: 'MultiEdit',
+      input: {
+        file_path: 'C:/work/lease/summary.md',
+        edits: [
+          {
+            old_string: 'The lease states: "The landlord supplies free furniture for every tenant."',
+            new_string: 'The lease states: "Subletting is permitted without any prior written approval."',
+          },
+          {
+            old_string: 'The notice period is 60 days for either party.',
+            new_string: 'The notice period is 60 days for both sides.',
+          },
+        ],
+      },
+    },
+    {
+      tool: 'Edit',
+      input: {
+        file_path: 'C:/work/lease/notes.txt',
+        old_string: 'old line',
+        new_string: 'The lease states: "Draft quote that will be removed in the next edit."',
+      },
+    },
+    {
+      tool: 'Edit',
+      input: {
+        file_path: 'C:/work/lease/notes.txt',
+        old_string: 'The lease states: "Draft quote that will be removed in the next edit."',
+        new_string: 'The lease states: "Final edit-only invented quote in a text file."',
+      },
+    },
+  ]);
+  const report = buildReport({ trace, docs: [doc] });
+  assert.equal(claim(report, /repaint/), undefined, 'overwritten line from Write must not be flagged');
+  assert.equal(claim(report, /free furniture/), undefined, 'overwritten line from Edit must not be flagged');
+  assert.equal(claim(report, /swimming pool/), undefined, 'failed Edit must be ignored');
+  const multi = claim(report, /Subletting is permitted/);
+  assert.ok(multi, 'line introduced by MultiEdit must be checked');
+  assert.equal(multi.verdict, 'not_supported');
+  assert.deepEqual(multi.source, { kind: 'file', file: 'summary.md' });
+  assert.equal(report.proof[multi.span].name, 'MultiEdit');
+
+  assert.equal(claim(report, /Draft quote/), undefined, 'overwritten edit-only draft must not be flagged');
+  const editOnly = claim(report, /Final edit-only invented quote/);
+  assert.ok(editOnly, 'final edited text in an Edit-only prose file must be checked');
+  assert.equal(editOnly.verdict, 'not_supported');
+  assert.deepEqual(editOnly.source, { kind: 'file', file: 'notes.txt' });
+  assert.equal(report.proof[editOnly.span].name, 'Edit');
+});
+
+test('written files: replace_all, second Write overwrite, and long files (>1500 chars) link cleanly to proof', () => {
+  const doc = leaseDoc();
+  const filler = 'Background note paragraph with ordinary words.\n'.repeat(45); // > 2000 chars
+  const trace = makeSession([
+    {
+      tool: 'Write',
+      input: {
+        file_path: 'C:/work/lease/long.md',
+        content: 'The lease states: "Old quote overwritten by a second Write call."',
+      },
+    },
+    {
+      tool: 'Write',
+      input: {
+        file_path: 'C:/work/lease/long.md',
+        content: filler + '\nThe lease states: "PLACEHOLDER must repaint all walls before leaving."\nPLACEHOLDER applies everywhere.\n',
+      },
+    },
+    {
+      tool: 'Edit',
+      input: {
+        file_path: 'C:/work/lease/long.md',
+        old_string: 'PLACEHOLDER',
+        new_string: 'The tenant',
+        replace_all: true,
+      },
+    },
+  ]);
+  const report = buildReport({ trace, docs: [doc] });
+  assert.equal(claim(report, /Old quote overwritten/), undefined, 'second Write replaces earlier Write completely');
+  const tail = claim(report, /The tenant must repaint/);
+  assert.ok(tail, 'claim past 1500 chars and updated via replace_all must be checked');
+  assert.equal(tail.verdict, 'not_supported');
+  assert.deepEqual(tail.source, { kind: 'file', file: 'long.md' });
+  assert.ok(report.proof[tail.span], 'claim must link to recorded proof step');
+  assert.equal(report.proof[tail.span].name, 'Edit');
+  // Also verify a claim that stayed untouched in the >1500-char Write still links to its Write proof step
+  const first = claim(report, /Background note paragraph/);
+  assert.ok(first);
+  assert.ok(report.proof[first.span], 'claim from >1500-char Write must still link to recorded proof step');
+  assert.equal(report.proof[first.span].name, 'Write');
+  assert.match(report.proof[first.span].input, /characters cut/);
+});
+
+test('written files: code files and input --doc files are excluded', () => {
+  const doc = leaseDoc();
+  const quote = 'The lease states: "The tenant must repaint all walls before leaving the unit."';
+  const trace = makeSession([
+    { tool: 'Write', input: { file_path: 'C:/work/lease/helper.js', content: `// ${quote}\nexport const x = 1;\n` } },
+    { tool: 'Write', input: { file_path: 'C:/work/lease/script.py', content: `msg = '${quote}'\n` } },
+    { tool: 'Write', input: { file_path: 'C:/work/lease/data.json', content: JSON.stringify({ note: quote }) } },
+    { tool: 'Write', input: { file_path: 'C:/work/lease/index.html', content: `<p>${quote}</p>` } },
+    { tool: 'Write', input: { file_path: 'C:/work/lease/style.css', content: `/* ${quote} */` } },
+    { tool: 'Edit', input: { file_path: 'C:/work/lease/lease.md', old_string: 'Clause text 1', new_string: quote } },
+    { tool: 'Write', input: { file_path: 'C:/work/lease/notes.rst', content: quote } },
+  ]);
+  const report = buildReport({ trace, docs: [doc] });
+  assert.equal(report.claims.length, 1);
+  assert.deepEqual(report.claims[0].source, { kind: 'file', file: 'notes.rst' });
+  assert.equal(report.claims[0].verdict, 'not_supported');
+});
+
+test('written files: notChecked reflects prose files and renderer shows file source via textContent only', () => {
+  const doc = leaseDoc();
+  const trace = makeSession([
+    { tool: 'Write', input: { file_path: 'C:/work/lease/<bad>.md', content: 'The lease states: "The tenant must repaint all walls before leaving the unit."' } },
+  ]);
+  const report = buildReport({ trace, docs: [doc] });
+  assert.ok(!report.notChecked.some((n) => /Only the final answer of each turn was checked/i.test(n)), 'notChecked must be updated');
+  assert.ok(report.notChecked.some((n) => /prose files/i.test(n)), 'notChecked must mention prose files');
+
+  // Minimal DOM stub to verify render() uses textContent and shows file source + proof step
+  const makeNode = (tag) => {
+    const node = {
+      tag, className: '', textContent: '', children: [], style: {}, dataset: {}, attrs: {},
+      append(...items) { for (const x of items) this.children.push(typeof x === 'string' ? { textContent: x, children: [] } : x); },
+      setAttribute(k, v) { this.attrs[k] = v; },
+      addEventListener() {},
+    };
+    return node;
+  };
+  const prevDoc = globalThis.document;
+  globalThis.document = {
+    createElement: makeNode,
+    createTextNode: (t) => ({ tag: '#text', textContent: String(t), children: [] }),
+    getElementById: () => null,
+  };
+  try {
+    const root = makeNode('main');
+    render(report, root);
+    const texts = [];
+    const walk = (n) => {
+      assert.equal('innerHTML' in n, false, 'renderer must never assign innerHTML');
+      if (n.textContent) texts.push(n.textContent);
+      for (const c of n.children || []) walk(c);
+    };
+    walk(root);
+    assert.ok(texts.some((t) => t.includes('written to <bad>.md')), 'renderer must show which file the statement came from');
+    assert.ok(texts.some((t) => t === 'Show the recorded step'), 'renderer must include the recorded step toggle');
+  } finally {
+    globalThis.document = prevDoc;
+  }
 });
