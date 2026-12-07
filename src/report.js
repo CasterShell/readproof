@@ -24,9 +24,9 @@ export function buildReport({ trace, docs = [], generatedAt = '', title = '' }) 
     proof: {}, summary: null, notChecked: [], stats: {},
   };
 
-  const shell = trace.threads.flatMap((t) => t.spans).filter((s) => s.kind === 'tool' && /^(Bash|PowerShell|WebFetch)$/.test(s.name));
+  const shell = trace.threads.flatMap((t) => t.spans).filter((s) => s.kind === 'tool' && !s.read && !s.grep && /^(Bash|PowerShell|WebFetch|exec_command|shell_command|shell|local_shell_call)$/.test(s.name));
   report.stats = {
-    badLines: trace.threads.reduce((n, t) => n + t.badLines, 0),
+    badLines: trace.threads.reduce((n, t) => n + (t.badLines || 0), 0),
     shellTouches: documents.map((d) => ({ name: d.name, n: shell.filter((s) => JSON.stringify(s.input).includes(d.name)).length })).filter((x) => x.n),
   };
 
@@ -50,22 +50,29 @@ export function summarize(report) {
   const { documents: docs, claims, handoffs: hs } = report;
 
   const primary = report.docsProvided ? docs : docs.slice().sort((a, b) => (b.total || 0) - (a.total || 0)).slice(0, 3);
-  const readParts = primary.map((d) => {
-    const unit = d.unit;
-    if (!d.reads.length) return `The model never opened ${d.name}.`;
-    if (d.total == null) return d.pctLoaded === 100 ? `The model loaded all of ${d.name}.`
-      : `The model read ${unit}s ${d.ranges.filter((r) => r.state !== 'never').map(span).join(', ')} of ${d.name}; the total is unknown.`;
-    const mine = d.ranges.filter((r) => r.state === 'read');
-    if (d.totalKnown === false) return `The session loaded ${unit}s ${d.ranges.filter((r) => r.state !== 'never' && r.state !== 'search').slice(0, 3).map(span).join(', ')} of ${d.name}; the file's full length was not recorded.`;
-    let s = d.counts.read
-      ? `The model read ${d.pctMain}% of ${d.name} (${unit}s ${mine.slice(0, 3).map(span).join(', ')}${mine.length > 3 ? ', …' : ''} of ${d.total}).`
-      : `The main model read none of ${d.name} itself.`;
-    if (d.counts.helper) s += ` A helper agent read another ${plural(d.counts.helper, unit)}; the main model only got its report.`;
-    if (d.counts.lost) s += ` ${plural(d.counts.lost, unit)} ${d.counts.lost === 1 ? 'was' : 'were'} read before its memory was summarized and may be forgotten.`;
-    if (d.counts.never + d.counts.search) s += ` ${plural(d.counts.never + d.counts.search, unit)} ${d.counts.never + d.counts.search === 1 ? 'was' : 'were'} never loaded.`;
-    return s;
-  });
-  const read = readParts.length ? readParts.join(' ') : 'The session read no documents.';
+  const est = report.readRanges === 'estimated';
+  let read;
+  if (report.readRanges === 'none') {
+    read = 'This session format does not record which lines were read, so coverage cannot be measured.';
+  } else {
+    const readParts = primary.map((d) => {
+      const unit = d.unit;
+      if (!d.reads.length) return est ? `No clear read of ${d.name} was recorded (coverage is an estimate for this session format).` : `The model never opened ${d.name}.`;
+      if (d.total == null) return d.pctLoaded === 100
+        ? `The model loaded ${est ? 'an estimated ' : ''}all of ${d.name}.`
+        : `The model read ${est ? 'an estimated ' : ''}${unit}s ${d.ranges.filter((r) => r.state !== 'never').map(span).join(', ')} of ${d.name}; the total is unknown.`;
+      const mine = d.ranges.filter((r) => r.state === 'read');
+      if (d.totalKnown === false) return `The session loaded ${est ? 'an estimated ' : ''}${unit}s ${d.ranges.filter((r) => r.state !== 'never' && r.state !== 'search').slice(0, 3).map(span).join(', ')} of ${d.name}; the file's full length was not recorded.`;
+      let s = d.counts.read
+        ? `The model read ${est ? 'an estimated ' : ''}${d.pctMain}% of ${d.name} (${unit}s ${mine.slice(0, 3).map(span).join(', ')}${mine.length > 3 ? ', …' : ''} of ${d.total}).`
+        : `The main model read none of ${d.name} itself${est ? ' directly' : ''}.`;
+      if (d.counts.helper) s += ` A helper agent read another ${plural(d.counts.helper, unit)}; the main model only got its report.`;
+      if (d.counts.lost) s += ` ${plural(d.counts.lost, unit)} ${d.counts.lost === 1 ? 'was' : 'were'} read before its memory was summarized and may be forgotten.`;
+      if (d.counts.never + d.counts.search) s += ` ${plural(d.counts.never + d.counts.search, unit)} ${d.counts.never + d.counts.search === 1 ? 'was' : 'were'} never loaded.`;
+      return s;
+    });
+    read = readParts.length ? readParts.join(' ') : (est ? 'No clear document reads were recorded (coverage is an estimate for this session format).' : 'The session read no documents.');
+  }
 
   const real = report.failures.filter(isRealFailure);
   const other = report.failures.length - real.length;
@@ -96,7 +103,8 @@ export function summarize(report) {
   report.summary = { read, failed, said, second };
 
   const nc = [];
-  if (report.readRanges !== 'exact') nc.push('This kind of session does not record exactly which lines were read, so coverage is an estimate.');
+  if (report.readRanges === 'none') nc.push('This kind of session does not record which lines were read, so document coverage could not be measured.');
+  else if (report.readRanges === 'estimated') nc.push('This kind of session does not record exact read ranges, so coverage is an estimate.');
   if (!report.docsProvided) nc.push('No document was provided. Unread parts are shown as blank, and a quote missing from the read parts cannot be ruled out.');
   if (!report.judge && claims.some((c) => c.verdict === 'not_checked')) nc.push('No judge model was run. Only quotes and line or page references were checked, by code.');
   if (report.judge && !report.calibration?.[report.judge]) nc.push(`The judge (${report.judge}) has not been compared with a person's own labels, so its error rate is unknown. A judge is another model and can be wrong.`);

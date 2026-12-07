@@ -34,7 +34,7 @@ This writes an invented session to `demo/` and a report to `demo/report.html`. O
 
 ## Use it on a real session
 
-Today readproof reads [Claude Code](https://claude.com/claude-code) sessions, which are kept under `~/.claude/projects/<project>/<session id>.jsonl`.
+Today readproof reads [Claude Code](https://claude.com/claude-code) sessions (`~/.claude/projects/<project>/<session id>.jsonl`) and [Codex](https://github.com/openai/codex) sessions (`~/.codex/sessions/.../rollout-*.jsonl`), detecting the format from the file's contents.
 
 ```
 node bin/readproof.mjs report <session.jsonl> --doc <the document> --out report.html

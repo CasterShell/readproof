@@ -24,12 +24,14 @@ const range = (r) => (r.from === r.to ? `${r.from}` : `${r.from}–${r.to}`);
 
 export function render(report, root) {
   root.textContent = '';
+  const threadKind = new Map((report.timeline || []).map((t) => [t.id, t.kind]));
+  const threadLabel = (id) => (threadKind.get(id) === 'sub' || id?.startsWith('agent-') ? 'helper agent' : 'main thread');
   const proofOf = (id) => {
     const p = report.proof?.[id];
     if (!p) return null;
     const d = el('details', 'proof');
     d.append(el('summary', null, 'Show the recorded step'));
-    const who = [time(p.at), p.model, p.thread?.startsWith('agent-') ? 'helper agent' : 'main thread'].filter(Boolean).join(' · ');
+    const who = [time(p.at), p.model, threadLabel(p.thread)].filter(Boolean).join(' · ');
     d.append(el('p', 'meta', who));
     if (p.name) d.append(el('p', 'meta', `Tool: ${p.name}`));
     for (const [k, v] of [['Sent', p.input], ['Came back', p.output], ['Said', p.text]]) if (v) { d.append(el('p', 'k', k)); d.append(el('pre', null, v)); }
@@ -53,25 +55,32 @@ export function render(report, root) {
 
   // ---- documents
   const docs = section(root, 'docs', 'How much of each document it read');
-  const legend = el('p', 'legend');
-  for (const st of Object.keys(STATE)) { const i = el('span', 'key'); i.append(el('i', 'sw s-' + st), document.createTextNode(STATE[st])); legend.append(i); }
-  docs.append(legend);
-  if (!report.documents.length) docs.append(el('p', 'none', 'The session read no documents.'));
+  const isNone = report.readRanges === 'none';
+  const isEst = report.readRanges === 'estimated';
+  if (isNone) docs.append(el('p', 'note', 'This session format does not record which lines were read, so coverage could not be measured.'));
+  else if (isEst) docs.append(el('p', 'note', 'This session format does not record exact read ranges, so the figures below are an estimate.'));
+  if (!isNone) {
+    const legend = el('p', 'legend');
+    for (const st of Object.keys(STATE)) { const i = el('span', 'key'); i.append(el('i', 'sw s-' + st), document.createTextNode(STATE[st])); legend.append(i); }
+    docs.append(legend);
+  }
+  if (!report.documents.length && !isNone) docs.append(el('p', 'none', isEst ? 'No clear document reads were recorded.' : 'The session read no documents.'));
   for (const d of report.documents) {
     const box = el('article', 'doc');
     const h = el('h3', null, d.name);
-    if (d.total != null && d.pctMain != null) h.append(el('span', 'big', `${d.pctMain}%`), el('span', 'meta', ` read by the model · ${d.total} ${d.unit}s`));
+    if (isNone) h.append(el('span', 'meta', d.total != null ? `coverage not recorded · ${d.total} ${d.unit}s` : 'coverage not recorded'));
+    else if (d.total != null && d.pctMain != null) h.append(el('span', 'big', `${d.pctMain}%`), el('span', 'meta', ` ${isEst ? 'estimated ' : ''}read by the model · ${d.total} ${d.unit}s`));
     else h.append(el('span', 'meta', 'full length not recorded'));
     box.append(h);
     box.append(el('p', 'path', d.path));
-    if (d.total && d.pctMain != null) {
+    if (!isNone && d.total && d.pctMain != null) {
       const bar = el('div', 'bar'); bar.setAttribute('role', 'img');
       bar.setAttribute('aria-label', d.ranges.map((r) => `${d.unit}s ${range(r)}: ${STATE[r.state]}`).join('; '));
       for (const r of d.ranges) { const seg = el('i', 's-' + r.state); seg.style.flexGrow = String(r.to - r.from + 1); seg.title = `${d.unit}s ${range(r)}: ${STATE[r.state]}`; bar.append(seg); }
       box.append(bar);
     }
     for (const n of d.notes) box.append(el('p', 'note', n));
-    for (const r of d.ranges) {
+    if (!isNone) for (const r of d.ranges) {
       const det = el('details', 'range s-' + r.state);
       const sum = el('summary');
       sum.append(el('b', null, `${d.unit === 'page' ? 'Pages' : 'Lines'} ${range(r)}`), el('span', 'tag', STATE[r.state]), el('span', 'meta', `${r.to - r.from + 1} ${d.unit}${r.to > r.from ? 's' : ''}`));
@@ -94,7 +103,7 @@ export function render(report, root) {
   for (const f of report.failures) {
     const row = el('article', 'item');
     row.append(el('p', 'label', f.label));
-    row.append(el('p', 'meta', [time(f.at), f.thread?.startsWith('agent-') ? 'helper agent' : 'main thread', f.model].filter(Boolean).join(' · ')));
+    row.append(el('p', 'meta', [time(f.at), threadLabel(f.thread), f.model].filter(Boolean).join(' · ')));
     if (f.detail) row.append(el('p', 'detail', f.detail));
     const p = proofOf(f.span); if (p) row.append(p);
     fail.append(row);

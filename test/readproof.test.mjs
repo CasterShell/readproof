@@ -5,8 +5,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { makeDemo, MAIN_MODEL, CHECK_MODEL } from '../fixtures/make-demo.mjs';
+import { makeCodexDemo, CODEX_MAIN_MODEL, CODEX_CHECK_MODEL } from '../fixtures/make-codex-demo.mjs';
 import { buildTrace } from '../src/adapters/claude-code.js';
+import { buildTrace as buildCodexTrace } from '../src/adapters/codex.js';
+import { detectAdapter, parseSession } from '../src/adapters/index.js';
 import { buildReport, summarize } from '../src/report.js';
+import { render } from '../src/render/page.js';
 import { splitClaims, codeCheck, judgePrompt, parseJudgeReply, applyJudge, labelsTemplate, agreement } from '../src/claims.js';
 import { coverage } from '../src/coverage.js';
 import { redactText } from '../src/redact.js';
@@ -267,4 +271,221 @@ test('cli: writes the page and prints the four sentences; a judge from a config 
   assert.equal(JSON.parse(fs.readFileSync(json, 'utf8')).judge, 'fake');
   const bad = spawnSync(process.execPath, ['bin/readproof.mjs', 'report', 'nope.jsonl'], { encoding: 'utf8' });
   assert.equal(bad.status, 2);
+});
+
+test('adapter auto-detection: picks Claude Code or Codex from content, not filename', () => {
+  const claudeText = JSON.stringify({ type: 'user', sessionId: 's1', timestamp: '2026-01-01T00:00:00Z', message: { role: 'user', content: 'Hello' } });
+  const codexText = [
+    JSON.stringify({ timestamp: '2026-02-01T00:00:00Z', type: 'session_meta', payload: { id: 'c1', cwd: '/tmp', source: 'cli' } }),
+    JSON.stringify({ timestamp: '2026-02-01T00:00:01Z', type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Hello' }] } }),
+  ].join('\n');
+  // Deliberately misleading filenames to prove detection uses content, not filenames.
+  assert.equal(detectAdapter([{ path: 'rollout-codex-name.jsonl', text: claudeText }]).capabilities.harness, 'claude-code');
+  assert.equal(detectAdapter([{ path: 'agent-claude-name.jsonl', text: codexText }]).capabilities.harness, 'codex');
+  assert.equal(detectAdapter([{ path: 'empty.jsonl', text: '{"unrelated":true}\n' }]), null);
+  assert.equal(parseSession([{ path: 'x.jsonl', text: claudeText }]).harness, 'claude-code');
+  assert.equal(parseSession([{ path: 'y.jsonl', text: codexText }]).harness, 'codex');
+  assert.deepEqual(parseSession([{ path: 'z.jsonl', text: '' }]).threads, []);
+});
+
+test('codex adapter: coverage, failures, claims, handoffs and deduplication on invented fixture', async () => {
+  const codexDemo = makeCodexDemo(dir);
+  const trace = parseSession(loadSession(codexDemo.sessionDir));
+  assert.equal(trace.harness, 'codex');
+  assert.equal(trace.capabilities.readRanges, 'estimated');
+  assert.equal(trace.threads.length, 2);
+  const [main, sub] = trace.threads;
+  assert.equal(main.kind, 'main');
+  assert.equal(sub.kind, 'sub');
+  assert.deepEqual(main.models, [CODEX_MAIN_MODEL]);
+  assert.deepEqual(sub.models, [CODEX_CHECK_MODEL]);
+  assert.equal(sub.parent, main.id);
+  assert.ok(sub.parentSpan, 'subagent should link to its spawn_agent span');
+
+  // Deduplication: user prompt, reasoning, and final answer were logged in both response_item and event_msg.
+  assert.equal(main.spans.filter((s) => s.kind === 'user').length, 1);
+  assert.equal(main.spans.filter((s) => s.kind === 'think').length, 1);
+  assert.equal(main.spans.filter((s) => s.kind === 'text').length, 1);
+
+  const report = buildReport({ trace, docs: [await loadDoc(codexDemo.contract)], generatedAt: '2026-02-10T12:00:00.000Z' });
+  const d = report.documents[0];
+  assert.equal(d.pctMain, 50);
+  assert.equal(d.pctLoaded, 80);
+  assert.deepEqual(d.counts, { never: 40, search: 0, lost: 0, helper: 60, read: 100 });
+  assert.deepEqual(d.ranges, [{ from: 1, to: 100, state: 'read' }, { from: 101, to: 160, state: 'helper' }, { from: 161, to: 200, state: 'never' }]);
+  assert.match(report.summary.read, /estimated 50% of contract\.md/);
+  assert.ok(report.notChecked.some((n) => /estimate/i.test(n)));
+
+  // Failures: missing file with exit code 1.
+  assert.equal(report.failures.length, 1);
+  assert.equal(report.failures[0].kind, 'missing');
+  assert.match(report.failures[0].detail, /appendix-c\.md/);
+
+  // Claims: real quote supported, invented quote not_supported, unread lines flagged, ungrounded number flagged.
+  assert.equal(claim(report, /Either party may cancel/).verdict, 'supported');
+  assert.equal(claim(report, /repaint the lobby/).verdict, 'not_supported');
+  assert.equal(claim(report, /Lines 175-185/).verdict, 'unread_part');
+  assert.equal(claim(report, /Parking permits/).verdict, 'not_checked');
+  assert.ok(claim(report, /Parking permits/).flags.some((f) => /220/.test(f)));
+
+  // Handoffs: different model checked and apply_patch rewrite inferred.
+  const check = report.handoffs.find((h) => h.kind === 'checked');
+  assert.equal(check.by, CODEX_CHECK_MODEL);
+  assert.equal(check.otherModel, true);
+  const rep = report.handoffs.find((h) => h.kind === 'replaced');
+  assert.ok(rep, 'apply_patch rewrite after reviewer should be detected');
+  assert.match(rep.label, /brief\.md/);
+});
+
+test('codex adapter: model switch, compaction, interruption, truncation and unparsed shell touch', () => {
+  const rows = [
+    { timestamp: '2026-02-01T00:00:00Z', type: 'session_meta', payload: { id: 'cx-edge', cwd: '/proj', source: 'cli' } },
+    { timestamp: '2026-02-01T00:00:01Z', type: 'turn_context', payload: { model: 'codex-m1', cwd: '/proj' } },
+    { timestamp: '2026-02-01T00:00:02Z', type: 'response_item', payload: { type: 'function_call', name: 'exec_command', call_id: 'c1', arguments: JSON.stringify({ cmd: 'head -n 2 notes.md' }) } },
+    { timestamp: '2026-02-01T00:00:03Z', type: 'response_item', payload: { type: 'function_call_output', call_id: 'c1', output: 'Process exited with code 0\nOutput:\nline one\nline two\n' } },
+    { timestamp: '2026-02-01T00:00:04Z', type: 'compacted', payload: { message: 'Summary of earlier turn.' } },
+    { timestamp: '2026-02-01T00:00:05Z', type: 'event_msg', payload: { type: 'context_compacted' } },
+    { timestamp: '2026-02-01T00:00:06Z', type: 'turn_context', payload: { model: 'codex-m2', cwd: '/proj' } },
+    { timestamp: '2026-02-01T00:00:07Z', type: 'response_item', payload: { type: 'function_call', name: 'exec_command', call_id: 'c2', arguments: JSON.stringify({ cmd: 'python3 inspect.py notes.md' }) } },
+    { timestamp: '2026-02-01T00:00:08Z', type: 'response_item', payload: { type: 'function_call_output', call_id: 'c2', output: 'Process exited with code 0\nOutput:\nok\n' } },
+    { timestamp: '2026-02-01T00:00:09Z', type: 'response_item', payload: { type: 'function_call', name: 'exec_command', call_id: 'c3', arguments: JSON.stringify({ cmd: 'cat notes.md' }) } },
+    { timestamp: '2026-02-01T00:00:10Z', type: 'response_item', payload: { type: 'function_call_output', call_id: 'c3', output: 'Process exited with code 0\nOutput:\nline one\n…500 chars truncated…\nline ten\n' } },
+    { timestamp: '2026-02-01T00:00:11Z', type: 'event_msg', payload: { type: 'turn_aborted', reason: 'interrupted' } },
+  ];
+  const trace = buildCodexTrace([{ path: 'edge.jsonl', text: rows.map((r) => JSON.stringify(r)).join('\n') }]);
+  const report = buildReport({ trace, docs: [{ path: 'notes.md', text: 'line one\nline two\nline three\nline four\n' }] });
+  assert.deepEqual(trace.threads[0].models, ['codex-m1', 'codex-m2']);
+  assert.equal(report.documents[0].counts.lost, 2, 'read before compaction is marked lost');
+  assert.equal(report.documents[0].counts.read, 0, 'truncated cat does not invent read coverage');
+  assert.ok(report.failures.some((f) => f.kind === 'compacted'));
+  assert.equal(report.failures.filter((f) => f.kind === 'compacted').length, 1, 'duplicate compaction markers collapse to one');
+  assert.ok(report.failures.some((f) => f.kind === 'partial'), 'truncated shell output is flagged as partial');
+  assert.ok(report.failures.some((f) => f.kind === 'interrupted'), 'turn_aborted is recorded as interrupted');
+  assert.ok(report.handoffs.some((h) => h.kind === 'switched' && h.of === 'codex-m1' && h.by === 'codex-m2'));
+  assert.ok(report.notChecked.some((n) => /shell or web step.*notes\.md/i.test(n)), 'unparsed python3 shell touch is reported in notChecked');
+});
+
+test('report: honest readRanges wording for exact, estimated, and none, plus optional field guards', () => {
+  const mkTrace = (readRanges) => ({
+    harness: 'other',
+    capabilities: { readRanges },
+    threads: [
+      {
+        id: 't-main', kind: 'main', models: ['m1'],
+        spans: [{ id: 't-main#0', thread: 't-main', kind: 'text', start: '2026-01-01T00:00:01Z', model: 'm1', text: 'The contract ends after 30 days.' }],
+      },
+      {
+        id: 'sub-1', kind: 'sub', parent: 't-main', models: ['m2'],
+        spans: [{ id: 'sub-1#0', thread: 'sub-1', kind: 'text', start: '2026-01-01T00:00:02Z', model: 'm2', text: 'Checked.' }],
+      },
+    ],
+  });
+
+  const noneReport = buildReport({ trace: mkTrace('none'), docs: [{ path: 'doc.md', text: 'line 1\nline 2\n' }] });
+  assert.ok(!Number.isNaN(noneReport.stats.badLines), 'missing badLines must not produce NaN');
+  assert.ok(!noneReport.handoffs.some((h) => /undefined/.test(h.label)), 'missing agentType/description must not produce "undefined"');
+  assert.match(noneReport.summary.read, /does not record which lines were read/i);
+  assert.ok(!/never opened/i.test(noneReport.summary.read), 'readRanges:none must not falsely claim the model never opened the doc');
+  assert.ok(noneReport.notChecked.some((n) => /does not record which lines were read/i.test(n)));
+  assert.ok(!noneReport.notChecked.some((n) => /is an estimate/i.test(n)), 'readRanges:none must not say coverage is an estimate');
+
+  const estReport = buildReport({ trace: mkTrace('estimated'), docs: [{ path: 'doc.md', text: 'line 1\nline 2\n' }] });
+  assert.match(estReport.summary.read, /estimate/i);
+  assert.ok(estReport.notChecked.some((n) => /estimate/i.test(n)));
+});
+
+test('cli: auto-detects and reports on a Codex session directory', () => {
+  const codexDemo = makeCodexDemo(dir);
+  const out = path.join(dir, 'codex.html'), json = path.join(dir, 'codex.json');
+  const r = spawnSync(process.execPath, ['bin/readproof.mjs', 'report', codexDemo.sessionDir, '--doc', codexDemo.contract, '--out', out, '--json', json], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /estimated 50% of contract\.md/);
+  assert.equal(JSON.parse(fs.readFileSync(json, 'utf8')).harness, 'codex');
+  assert.ok(fs.statSync(out).size > 5000);
+});
+
+test('browser safety: no node:* imports under src/ outside src/node/, and textContent-only in renderer/web', () => {
+  const checkDir = (d) => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) { if (e.name !== 'node') checkDir(p); }
+      else if (e.name.endsWith('.js') || e.name.endsWith('.mjs')) {
+        const src = fs.readFileSync(p, 'utf8');
+        assert.ok(!/from\s+['"]node:/.test(src), `${p} must not import node:*`);
+      }
+    }
+  };
+  checkDir(path.resolve('src'));
+  for (const p of ['src/render/page.js', 'web/app.js']) {
+    const src = fs.readFileSync(path.resolve(p), 'utf8');
+    assert.ok(!/\b(?:innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b/.test(src), `${p} must use textContent only`);
+  }
+});
+
+test('codex adapter: handles read_file, nl|sed, shell argv arrays, and VS Code item_completed deduplication', () => {
+  const rows = [
+    { timestamp: '2026-02-02T00:00:00Z', type: 'session_meta', payload: { id: 'cx-var', cwd: '/repo', source: 'vscode' } },
+    { timestamp: '2026-02-02T00:00:01Z', type: 'turn_context', payload: { model: 'codex-v2' } },
+    { timestamp: '2026-02-02T00:00:02Z', type: 'event_msg', payload: { type: 'item_completed', item: { type: 'UserMessage', id: 'u1', content: [{ type: 'input_text', text: 'Check spec.md' }] } } },
+    { timestamp: '2026-02-02T00:00:02Z', type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Check spec.md' }] } },
+    { timestamp: '2026-02-02T00:00:03Z', type: 'response_item', payload: { type: 'function_call', name: 'shell', call_id: 's1', arguments: JSON.stringify({ command: ['bash', '-lc', "nl -ba spec.md | sed -n '2,3p'"] }) } },
+    { timestamp: '2026-02-02T00:00:04Z', type: 'response_item', payload: { type: 'function_call_output', call_id: 's1', output: JSON.stringify({ output: '     2\talpha\n     3\tbeta\n', metadata: { exit_code: 0 } }) } },
+    { timestamp: '2026-02-02T00:00:05Z', type: 'response_item', payload: { type: 'function_call', name: 'read_file', call_id: 's2', arguments: JSON.stringify({ path: 'spec.md', offset: 4 }) } },
+    { timestamp: '2026-02-02T00:00:06Z', type: 'response_item', payload: { type: 'function_call_output', call_id: 's2', output: 'L4: gamma\nL5: delta\n' } },
+    { timestamp: '2026-02-02T00:00:07Z', type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'All four lines checked carefully.' }] } },
+    { timestamp: '2026-02-02T00:00:07Z', type: 'event_msg', payload: { type: 'item_completed', item: { type: 'AgentMessage', id: 'a1', content: [{ type: 'output_text', text: 'All four lines checked carefully.' }] } } },
+  ];
+  const trace = buildCodexTrace([{ path: 'var.jsonl', text: rows.map((r) => JSON.stringify(r)).join('\n') }]);
+  const spans = trace.threads[0].spans;
+  assert.equal(spans.filter((s) => s.kind === 'user').length, 1);
+  assert.equal(spans.filter((s) => s.kind === 'text').length, 1);
+  const [d] = coverage(trace, [{ path: 'spec.md', text: 'zero\nalpha\nbeta\ngamma\ndelta\n' }]);
+  assert.deepEqual(d.ranges, [{ from: 1, to: 1, state: 'never' }, { from: 2, to: 5, state: 'read' }]);
+  assert.equal(d.pctMain, 80);
+});
+
+test('render: adapts readRanges wording for estimated/none and labels non-agent helper threads accurately', () => {
+  const mkNode = (tag = '') => {
+    const n = {
+      tag, className: '', style: {}, dataset: {}, children: [], attrs: {}, _text: '',
+      set textContent(v) { this._text = String(v); this.children = []; },
+      get textContent() { return this._text + this.children.map((c) => c.textContent).join(''); },
+      append(...kids) { this.children.push(...kids); },
+      setAttribute(k, v) { this.attrs[k] = v; },
+      addEventListener() {},
+    };
+    return n;
+  };
+  const prevDoc = globalThis.document;
+  globalThis.document = { createElement: (t) => mkNode(t), createTextNode: (t) => ({ textContent: String(t) }) };
+  try {
+    const traceNone = {
+      harness: 'other', capabilities: { readRanges: 'none' },
+      threads: [
+        { id: 'main-uuid', kind: 'main', start: '2026-01-01T00:00:00Z', end: '2026-01-01T00:00:10Z', models: ['m1'], spans: [] },
+        { id: 'sub-uuid', kind: 'sub', parent: 'main-uuid', start: '2026-01-01T00:00:02Z', end: '2026-01-01T00:00:05Z', models: ['m2'],
+          spans: [{ id: 'sub-uuid#0', thread: 'sub-uuid', kind: 'tool', name: 'exec', input: {}, output: 'not found', error: true, start: '2026-01-01T00:00:03Z', end: '2026-01-01T00:00:04Z', model: 'm2' }] },
+      ],
+    };
+    const rootNone = mkNode('div');
+    render(buildReport({ trace: traceNone, docs: [{ path: 'doc.md', text: 'a\nb\n' }] }), rootNone);
+    const txtNone = rootNone.textContent;
+    assert.match(txtNone, /coverage could not be measured/i);
+    assert.ok(!/0% read by the model/i.test(txtNone), 'readRanges:none should not display a misleading 0% badge');
+    assert.match(txtNone, /helper agent/, 'non-agent- subagent thread should still render as helper agent');
+
+    const traceEst = {
+      harness: 'codex', capabilities: { readRanges: 'estimated' },
+      threads: [
+        { id: 'cx-1', kind: 'main', start: '2026-01-01T00:00:00Z', end: '2026-01-01T00:00:10Z', models: ['m1'],
+          spans: [{ id: 'cx-1#0', thread: 'cx-1', kind: 'tool', name: 'exec_command', input: { cmd: 'cat doc.md' }, output: 'a\nb\n', error: false, start: '2026-01-01T00:00:01Z', end: '2026-01-01T00:00:02Z', model: 'm1',
+            read: { filePath: 'doc.md', startLine: 1, numLines: 2, totalLines: null, content: 'a\nb' } }] },
+      ],
+    };
+    const rootEst = mkNode('div');
+    render(buildReport({ trace: traceEst, docs: [{ path: 'doc.md', text: 'a\nb\n' }] }), rootEst);
+    assert.match(rootEst.textContent, /100% estimated read by the model/i);
+  } finally {
+    globalThis.document = prevDoc;
+  }
 });
