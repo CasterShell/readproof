@@ -14,7 +14,8 @@ import { redactText } from '../src/redact.js';
 import { estimatePdfPages } from '../src/pdf.js';
 import { loadSession, loadDoc } from '../src/node/load.js';
 import { toHtml } from '../src/node/html.js';
-import { runJudge, resolveCommand } from '../src/node/judge.js';
+import * as judgeMod from '../src/node/judge.js';
+const { runJudge, resolveCommand, BUILTIN_JUDGES } = judgeMod;
 
 const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const fakeJudge = path.join(root, 'fixtures', 'fake-judge.mjs');
@@ -185,32 +186,161 @@ test('judge: a broken or dishonest reply never becomes a pass', async () => {
   assert.equal(claim(r2, /Pets/).verdict, 'supported_unread');
 });
 
+test('judge: parseJudgeReply unwraps Claude { result } and Gemini { response } JSON envelopes', () => {
+  const payload = JSON.stringify([{ id: 'c1', verdict: 'supported', reason: 'stated', doc: 'a.md', from: 1, to: 2 }]);
+  const claude = parseJudgeReply(JSON.stringify({ result: payload }));
+  assert.equal(claude?.length, 1);
+  assert.equal(claude[0].verdict, 'supported');
+  const gemini = parseJudgeReply(JSON.stringify({ response: payload, stats: { tokenUsage: { totalTokens: 10 } } }));
+  assert.equal(gemini?.length, 1);
+  assert.equal(gemini[0].verdict, 'supported');
+});
+
 test('judge runner: the prompt never reaches a shell, and unsafe arguments are refused', () => {
   const shim = path.join(dir, 'shim.cmd');
   const mark = path.join(dir, 'pwned.txt');
   fs.writeFileSync(shim, '@echo off\r\nmore\r\n');
   const evil = `x" & echo hacked> "${mark}" & rem %PATH%`;
-  const a = runJudge({ name: 'j', cmd: [shim, '{prompt}'] }, evil);
+  const a = runJudge({ name: 'j', cmd: [shim, '{prompt}'] }, evil, { platform: 'win32' });
   assert.equal(a.ok, false); assert.match(a.error, /standard input/);
-  const b = runJudge({ name: 'j', cmd: [shim, '--note', 'say "hi"'] }, 'p');
+  const b = runJudge({ name: 'j', cmd: [shim, '--note', 'say "hi"'] }, 'p', { platform: 'win32' });
   assert.equal(b.ok, false); assert.match(b.error, /not safe/);
-  const c = runJudge({ name: 'j', cmd: [shim], model: '%COMSPEC%' }, 'p');
+  const c = runJudge({ name: 'j', cmd: [shim], model: '%COMSPEC%' }, 'p', { platform: 'win32' });
   assert.equal(c.ok, false);
+  // Batch-file shell handling is gated on win32 so POSIX never spawns /bin/sh for a .cmd filename.
+  const posix = runJudge({ name: 'j', cmd: [shim, '{prompt}'] }, 'p', { platform: 'linux' });
+  assert.doesNotMatch(posix.error || '', /runs through a \.cmd or \.bat file/);
   if (process.platform === 'win32') {
     const d = runJudge({ name: 'j', cmd: [shim, '--tools', '', 'a & b | c'] }, evil);
     assert.equal(d.ok, true); assert.ok(d.stdout.includes(evil)); // came back as plain text, on standard input
+    // Running a non-shim .cmd via stdin must not emit Node 24's [DEP0190] deprecation warning.
+    const check = spawnSync(process.execPath, ['-e',
+      `import { runJudge } from './src/node/judge.js'; const r = runJudge({ name: 'j', cmd: [${JSON.stringify(shim)}, '--tools', '', 'a & b | c'] }, 'hello'); if (!r.ok) process.exit(1);`],
+      { encoding: 'utf8' });
+    assert.equal(check.status, 0, check.stderr);
+    assert.doesNotMatch(check.stderr, /DEP0190/);
+  }
+  assert.equal(fs.existsSync(mark), false);
+});
+
+test('judge runner: unwraps standard npm .cmd shims to spawn Node directly without cmd.exe', () => {
+  const npmBin = path.join(dir, 'npm-global');
+  const pkgBin = path.join(npmBin, 'node_modules', '@example', 'fake-judge', 'bin');
+  const outside = path.join(dir, 'outside.js');
+  fs.mkdirSync(pkgBin, { recursive: true });
+  const entry = path.join(pkgBin, 'cli.js');
+  const echoCode = "let s=''; process.stdin.setEncoding('utf8'); process.stdin.on('data',c=>s+=c); process.stdin.on('end',()=>process.stdout.write(JSON.stringify({argv:process.argv.slice(2),stdin:s})));";
+  fs.writeFileSync(entry, echoCode);
+  fs.writeFileSync(outside, echoCode);
+
+  const makeNpmShim = (relTarget) => [
+    '@ECHO off',
+    'GOTO start',
+    ':find_dp0',
+    'SET dp0=%~dp0',
+    'EXIT /b',
+    ':start',
+    'SETLOCAL',
+    'CALL :find_dp0',
+    '',
+    'IF EXIST "%dp0%\\node.exe" (',
+    '  SET "_prog=%dp0%\\node.exe"',
+    ') ELSE (',
+    '  SET "_prog=node"',
+    '  SET PATHEXT=%PATHEXT:;.JS;=;%',
+    ')',
+    '',
+    `endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\${relTarget}" %*`,
+    '',
+  ].join('\r\n');
+
+  const goodShim = path.join(npmBin, 'fake-judge.cmd');
+  const classicShim = path.join(npmBin, 'classic-judge.cmd');
+  const escapeShim = path.join(npmBin, 'escape.cmd');
+  const pnpmShim = path.join(npmBin, 'pnpm-style.cmd');
+  fs.writeFileSync(goodShim, makeNpmShim('node_modules\\@example\\fake-judge\\bin\\cli.js'));
+  fs.writeFileSync(classicShim, [
+    '@IF EXIST "%~dp0\\node.exe" (',
+    '  "%~dp0\\node.exe" --no-deprecation "%~dp0\\node_modules\\@example\\fake-judge\\bin\\cli.js" %*',
+    ') ELSE (',
+    '  @SETLOCAL',
+    '  @SET PATHEXT=%PATHEXT:;.JS;=;%',
+    '  node --no-deprecation "%~dp0\\node_modules\\@example\\fake-judge\\bin\\cli.js" %*',
+    ')',
+    '',
+  ].join('\r\n'));
+  fs.writeFileSync(escapeShim, makeNpmShim('..\\outside.js'));
+  fs.writeFileSync(pnpmShim, '@ECHO off\r\nSET NODE_PATH=foo\r\nnode "%~dp0\\node_modules\\@example\\fake-judge\\bin\\cli.js" %*\r\n');
+
+  assert.equal(typeof judgeMod.unwrapNpmCmdShim, 'function');
+  const u = judgeMod.unwrapNpmCmdShim(goodShim, { platform: 'win32' });
+  assert.ok(u);
+  assert.deepEqual(u.prefixArgs, [entry]);
+  const uc = judgeMod.unwrapNpmCmdShim(classicShim, { platform: 'win32' });
+  assert.ok(uc);
+  assert.deepEqual(uc.prefixArgs, ['--no-deprecation', entry]);
+  assert.equal(judgeMod.unwrapNpmCmdShim(escapeShim, { platform: 'win32' }), null, 'path traversal outside shim dir is rejected');
+  assert.equal(judgeMod.unwrapNpmCmdShim(pnpmShim, { platform: 'win32' }), null, 'non-standard shims are not unwrapped');
+
+  const mark = path.join(dir, 'shim-pwned.txt');
+  const evil = `x" & echo hacked> "${mark}" & rem %PATH% $& $$`;
+  // Path-traversal shim is NOT unwrapped, so {prompt} is still refused on Windows.
+  const refused = runJudge({ name: 'esc', cmd: [escapeShim, '{prompt}'] }, evil, { platform: 'win32' });
+  assert.equal(refused.ok, false); assert.match(refused.error, /standard input/);
+
+  // Direct Node execution: {prompt} with $& and $$ must not be corrupted by String.prototype.replace.
+  const dollar = runJudge({ name: 'direct', cmd: [process.execPath, entry, '--p', '{prompt}'] }, 'total $& and $$50');
+  assert.equal(dollar.ok, true, dollar.error);
+  assert.deepEqual(JSON.parse(dollar.stdout).argv, ['--p', 'total $& and $$50']);
+
+  if (process.platform === 'win32') {
+    // Stdin via unwrapped npm shim: metacharacters pass verbatim, no cmd.exe.
+    const rStdin = runJudge({ name: 'npm', cmd: [goodShim, '--mode', 'stdin'] }, evil);
+    assert.equal(rStdin.ok, true, rStdin.error);
+    assert.deepEqual(JSON.parse(rStdin.stdout), { argv: ['--mode', 'stdin'], stdin: evil });
+
+    // Inline {prompt} via unwrapped npm shim: Node is spawned directly with shell:false so metacharacters are NOT evaluated.
+    const rInline = runJudge({ name: 'npm', cmd: [goodShim, '--prompt', '{prompt}'] }, evil);
+    assert.equal(rInline.ok, true, rInline.error);
+    assert.deepEqual(JSON.parse(rInline.stdout), { argv: ['--prompt', evil], stdin: '' });
   }
   assert.equal(fs.existsSync(mark), false);
 });
 
 test('judge runner: a command is looked up on PATH only, never in the folder readproof is run from', { skip: process.platform !== 'win32' }, () => {
-  const here = path.join(dir, 'here'), sub = path.join(here, 'bin'), good = path.join(dir, 'good');
-  for (const d of [sub, good]) fs.mkdirSync(d, { recursive: true });
-  for (const f of [path.join(here, 'judge.cmd'), path.join(sub, 'judge.exe'), path.join(good, 'judge.cmd')]) fs.writeFileSync(f, '');
-  const env = { PATH: ['.', here, sub, 'bin', good].join(';') };
+  const here = path.join(dir, 'here'), projBin = path.join(here, 'node_modules', '.bin'), good = path.join(dir, 'good');
+  const dirClash = path.join(dir, 'dir-clash');
+  for (const d of [projBin, good, path.join(dirClash, 'judge.exe')]) fs.mkdirSync(d, { recursive: true });
+  for (const f of [path.join(here, 'judge.cmd'), path.join(projBin, 'judge.exe'), path.join(good, 'judge.cmd')]) fs.writeFileSync(f, '');
+  const env = { PATH: ['.', here, projBin, 'bin', dirClash, good].join(';') };
   assert.equal(resolveCommand('judge', { env, cwd: here }), path.join(good, 'judge.cmd'));
+  assert.equal(resolveCommand('judge', { env: { path: good }, cwd: here }), path.join(good, 'judge.cmd'));
   assert.equal(resolveCommand('judge', { env: { PATH: `.;${here}` }, cwd: here }), null);
   assert.equal(runJudge({ cmd: ['readproof-no-such-judge'] }, 'p').ok, false);
+
+  // Running from %USERPROFILE% must still find global judges installed under %APPDATA%\npm or %USERPROFILE%\.local\bin.
+  const home = path.join(dir, 'fake-home');
+  const npmDir = path.join(home, 'AppData', 'Roaming', 'npm');
+  const localBin = path.join(home, '.local', 'bin');
+  for (const d of [npmDir, localBin]) fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(npmDir, 'codex.cmd'), '');
+  fs.writeFileSync(path.join(localBin, 'claude.exe'), '');
+  assert.equal(resolveCommand('codex', { env: { PATH: npmDir }, cwd: home }), path.join(npmDir, 'codex.cmd'));
+  assert.equal(resolveCommand('claude', { env: { PATH: localBin }, cwd: home }), path.join(localBin, 'claude.exe'));
+});
+
+test('example config: codex and gemini send the prompt on stdin, and claude-strong matches built-in isolation flags', () => {
+  const example = JSON.parse(fs.readFileSync(path.resolve('readproof.example.json'), 'utf8'));
+  const byName = new Map(example.judges.map((j) => [j.name, j]));
+  for (const name of ['codex', 'gemini']) {
+    const j = byName.get(name);
+    assert.ok(j, `missing ${name} in readproof.example.json`);
+    assert.ok(j.cmd.every((a) => !a.includes('{prompt}')), `${name} must send prompt on stdin, not {prompt}`);
+  }
+  assert.ok(byName.get('codex').cmd.includes('--skip-git-repo-check'));
+  assert.ok(byName.get('codex').cmd.includes('-'));
+  assert.ok(byName.get('gemini').cmd.includes('--output-format'));
+  assert.deepEqual(byName.get('claude-strong').cmd, BUILTIN_JUDGES[0].cmd);
 });
 
 test('agreement: counts matches, human notSupported, provenance (docs + date), and names the dangerous kind', async () => {

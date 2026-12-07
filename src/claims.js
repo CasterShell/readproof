@@ -171,7 +171,13 @@ ${open.map((c) => `${c.id}\t${c.text}`).join('\n')}
 /** Read a judge's reply. Anything malformed becomes "can't tell", never a pass. */
 export function parseJudgeReply(raw) {
   let text = String(raw ?? '');
-  try { const o = JSON.parse(text); if (o && typeof o === 'object' && !Array.isArray(o) && typeof o.result === 'string') text = o.result; } catch { /* plain text reply */ }
+  try {
+    const o = JSON.parse(text);
+    if (o && typeof o === 'object' && !Array.isArray(o)) {
+      if (typeof o.result === 'string') text = o.result;
+      else if (typeof o.response === 'string') text = o.response;
+    }
+  } catch { /* plain text reply */ }
   const a = text.indexOf('['), b = text.lastIndexOf(']');
   if (a < 0 || b <= a) return null;
   try {

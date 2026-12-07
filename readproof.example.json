@@ -2,10 +2,25 @@
   "judges": [
     {
       "name": "claude-strong",
-      "cmd": ["claude", "-p", "--output-format", "json", "--tools", "", "--strict-mcp-config", "--no-session-persistence"],
+      "cmd": [
+        "claude",
+        "-p",
+        "--output-format", "json",
+        "--tools", "",
+        "--strict-mcp-config",
+        "--no-session-persistence",
+        "--setting-sources", "project",
+        "--system-prompt", "You are a careful fact checker. Reply with JSON only."
+      ],
       "model": "opus"
     },
-    { "name": "codex", "cmd": ["codex", "exec", "{prompt}"] },
-    { "name": "gemini", "cmd": ["gemini", "-p", "{prompt}"] }
+    {
+      "name": "codex",
+      "cmd": ["codex", "exec", "--skip-git-repo-check", "--sandbox", "read-only", "-"]
+    },
+    {
+      "name": "gemini",
+      "cmd": ["gemini", "-p", "Reply with JSON only.", "--output-format", "json"]
+    }
   ]
 }
