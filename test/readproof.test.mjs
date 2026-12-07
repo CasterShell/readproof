@@ -2357,3 +2357,11 @@ test('claims: Markdown table rows are not checked, and the report says how many 
   // a table inside a code block was never going to be checked and is not counted
   assert.equal(buildReport({ trace: makeSession([{ say: '```\n| a | b |\n```\nThe notice period is 60 days for either party.' }]), docs: [leaseDoc()] }).stats.tableRowsSkipped, 0);
 });
+
+test('cli: relative --doc path (like npm run demo) still resolves and matches the session read', () => {
+  const relDir = path.join(dir, 'rel-demo');
+  makeDemo(relDir);
+  const r = spawnSync(process.execPath, [cli, 'report', 'rel-demo/11111111-2222-4333-8444-555555555555.jsonl', '--doc', 'rel-demo/lease.md', '--out', path.join(relDir, 'out.html')], { cwd: dir, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /read 41% of lease\.md/);
+});

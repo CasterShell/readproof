@@ -102,8 +102,9 @@ function joinPdfItems(items) {
 }
 
 export async function loadDoc(p, opts) {
-  if (!/\.pdf$/i.test(p)) return { path: p, text: fs.readFileSync(p, 'utf8') };
-  const bytes = new Uint8Array(fs.readFileSync(p));
+  const full = path.resolve(p);
+  if (!/\.pdf$/i.test(full)) return { path: full, text: fs.readFileSync(full, 'utf8') };
+  const bytes = new Uint8Array(fs.readFileSync(full));
   const injected = opts && typeof opts === 'object' ? opts.pdfjs : null;
   let pdfjs = injected;
   if (!pdfjs) {
@@ -117,7 +118,7 @@ export async function loadDoc(p, opts) {
           ? 'The page count was estimated without a PDF library, and PDF text could not be extracted. Install pdfjs-dist for exact page counts and text checking.'
           : 'The page count and text could not be read without a PDF library. Install pdfjs-dist.')
         : `Could not load pdfjs-dist (${err?.message || 'load error'}).${pageCount ? ' The page count was estimated from the raw file, and PDF text could not be checked.' : ' Page count and text could not be read.'}`;
-      return { path: p, pageCount: pageCount ?? undefined, pages: pageCount ?? undefined, note };
+      return { path: full, pageCount: pageCount ?? undefined, pages: pageCount ?? undefined, note };
     }
   }
   let loadingTask, pdf;
@@ -134,11 +135,11 @@ export async function loadDoc(p, opts) {
         if (typeof page.cleanup === 'function') page.cleanup();
       }
     }
-    return { path: p, pageCount: pdf.numPages, pages };
+    return { path: full, pageCount: pdf.numPages, pages };
   } catch (err) {
     const pageCount = estimatePdfPages(bytes);
     const note = `Could not read this PDF (${err?.message || 'parse error'}).${pageCount ? ' The page count was estimated from the raw file, and PDF text could not be checked.' : ' Page count and text could not be read.'}`;
-    return { path: p, pageCount: pageCount ?? undefined, pages: pageCount ?? undefined, note };
+    return { path: full, pageCount: pageCount ?? undefined, pages: pageCount ?? undefined, note };
   } finally {
     try {
       if (pdf && typeof pdf.destroy === 'function') await pdf.destroy();
