@@ -92,8 +92,9 @@ export function parseThread(file) {
           if (r.type === 'text' && Number.isFinite(f.numLines)) {
             s.read = { filePath: f.filePath || s.input.file_path, startLine: f.startLine ?? s.input.offset ?? 1,
               numLines: f.numLines, totalLines: f.totalLines ?? null, content: typeof f.content === 'string' ? f.content : null };
-          } else if (/\.pdf$/i.test(s.input.file_path || '')) {
-            s.read = { filePath: s.input.file_path, pdf: true, pages: s.input.pages ?? null };
+          } else if (r.type === 'pdf' || /\.pdf$/i.test(f.filePath || s.input.file_path || '')) {
+            const rawPages = s.input.pages ?? f.pages ?? r.pages ?? null;
+            s.read = { filePath: f.filePath || s.input.file_path, pdf: true, pages: rawPages == null ? null : String(rawPages) };
           } else if (numbered) {
             // Helper-agent files keep no line-range block; the numbered lines the model was shown say the same thing.
             s.read = { filePath: s.input.file_path, ...numbered, totalLines: null };

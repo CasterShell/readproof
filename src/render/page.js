@@ -60,7 +60,7 @@ export function render(report, root) {
   for (const d of report.documents) {
     const box = el('article', 'doc');
     const h = el('h3', null, d.name);
-    if (d.total != null && d.pctMain != null) h.append(el('span', 'big', `${d.pctMain}%`), el('span', 'meta', ` read by the model · ${d.total} ${d.unit}s`));
+    if (d.total != null && d.pctMain != null) h.append(el('span', 'big', `${d.pctMain}%`), el('span', 'meta', ` read by the model · ${d.total} ${d.unit}${d.total === 1 ? '' : 's'}`));
     else h.append(el('span', 'meta', 'full length not recorded'));
     box.append(h);
     box.append(el('p', 'path', d.path));
@@ -80,7 +80,7 @@ export function render(report, root) {
         const known = d.lines.slice(r.from - 1, r.to);
         if (known.every((l) => l == null)) det.append(el('p', 'none', 'The session never loaded this part and the document was not provided, so its text is unknown.'));
         else { const pre = el('pre', 'text'); known.forEach((l, i) => { const row = el('span', 'ln'); row.dataset.n = String(r.from + i); row.id = `L-${d.name}-${r.from + i}`; row.textContent = (l ?? '') + '\n'; pre.append(row); }); det.append(pre); }
-      } else det.append(el('p', 'none', 'Page text is not shown for PDFs.'));
+      } else det.append(el('p', 'none', d.textStatus === 'empty' ? 'No text could be extracted from these pages (the PDF may be scanned images).' : 'Page text was not extracted for this PDF.'));
       const reads = d.reads.filter((x) => (x.from != null ? x.from <= r.to && x.to >= r.from : true) && r.state !== 'never' && r.state !== 'search');
       for (const x of reads.slice(0, 3)) { const p = proofOf(x.span); if (p) det.append(p); }
       box.append(det);
@@ -114,7 +114,9 @@ export function render(report, root) {
     if (c.reason) row.append(el('p', 'detail', c.reason));
     for (const f of c.flags || []) row.append(el('p', 'note', f));
     if (c.evidence) {
-      const a = el('a', 'jump', `Go to ${c.evidence.doc}, ${c.evidence.from === c.evidence.to ? 'line' : 'lines'} ${range(c.evidence)}`);
+      const doc = report.documents.find((d) => d.name === c.evidence.doc);
+      const unit = doc?.unit || 'line';
+      const a = el('a', 'jump', `Go to ${c.evidence.doc}, ${c.evidence.from === c.evidence.to ? unit : unit + 's'} ${range(c.evidence)}`);
       a.href = `#L-${c.evidence.doc}-${c.evidence.from}`;
       a.addEventListener('click', () => { const t = document.getElementById(`L-${c.evidence.doc}-${c.evidence.from}`); const d = t?.closest('details'); if (d) d.open = true; });
       row.append(a);

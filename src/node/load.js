@@ -24,15 +24,59 @@ export function loadSession(p) {
   return files;
 }
 
-export async function loadDoc(p) {
+function joinPdfItems(items) {
+  let out = '';
+  for (const it of items) {
+    if (typeof it?.str !== 'string') continue;
+    if (out && it.str && !/\s$/.test(out) && !/^\s/.test(it.str)) out += ' ';
+    out += it.str;
+    if (it.hasEOL) out += '\n';
+  }
+  return out.trim();
+}
+
+export async function loadDoc(p, opts) {
   if (!/\.pdf$/i.test(p)) return { path: p, text: fs.readFileSync(p, 'utf8') };
   const bytes = new Uint8Array(fs.readFileSync(p));
+  const injected = opts && typeof opts === 'object' ? opts.pdfjs : null;
+  let pdfjs = injected;
+  if (!pdfjs) {
+    try {
+      pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+    } catch (err) {
+      const pageCount = estimatePdfPages(bytes);
+      const missing = err?.code === 'ERR_MODULE_NOT_FOUND' || err?.code === 'MODULE_NOT_FOUND';
+      const note = missing
+        ? (pageCount
+          ? 'The page count was estimated without a PDF library, and PDF text could not be extracted. Install pdfjs-dist for exact page counts and text checking.'
+          : 'The page count and text could not be read without a PDF library. Install pdfjs-dist.')
+        : `Could not load pdfjs-dist (${err?.message || 'load error'}).${pageCount ? ' The page count was estimated from the raw file, and PDF text could not be checked.' : ' Page count and text could not be read.'}`;
+      return { path: p, pageCount: pageCount ?? undefined, pages: pageCount ?? undefined, note };
+    }
+  }
+  let loadingTask, pdf;
   try {
-    const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
-    const pdf = await pdfjs.getDocument({ data: bytes.slice(), useSystemFonts: true }).promise;
-    return { path: p, pages: pdf.numPages };
-  } catch {
-    const pages = estimatePdfPages(bytes);
-    return { path: p, pages: pages ?? undefined, note: pages ? 'The page count was estimated without a PDF library. Install pdfjs-dist for an exact count.' : 'The page count could not be worked out. Install pdfjs-dist.' };
+    loadingTask = pdfjs.getDocument({ data: bytes.slice(), useSystemFonts: true, verbosity: 0 });
+    pdf = await loadingTask.promise;
+    const pages = [];
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const page = await pdf.getPage(i);
+      try {
+        const content = await page.getTextContent();
+        pages.push(joinPdfItems(content?.items || []));
+      } finally {
+        if (typeof page.cleanup === 'function') page.cleanup();
+      }
+    }
+    return { path: p, pageCount: pdf.numPages, pages };
+  } catch (err) {
+    const pageCount = estimatePdfPages(bytes);
+    const note = `Could not read this PDF (${err?.message || 'parse error'}).${pageCount ? ' The page count was estimated from the raw file, and PDF text could not be checked.' : ' Page count and text could not be read.'}`;
+    return { path: p, pageCount: pageCount ?? undefined, pages: pageCount ?? undefined, note };
+  } finally {
+    try {
+      if (pdf && typeof pdf.destroy === 'function') await pdf.destroy();
+      else if (loadingTask && typeof loadingTask.destroy === 'function') await loadingTask.destroy();
+    } catch { /* ignore cleanup errors */ }
   }
 }
