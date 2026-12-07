@@ -11,17 +11,18 @@
 </head>
 <body>
 <main>
-  <header>
+  <header class="web-head">
     <p class="eyebrow">readproof</p>
     <h1>What did the model actually read?</h1>
     <p class="meta">Drop a Claude Code or Codex session file and the document it was given. Everything is worked out inside this page; nothing is uploaded.</p>
   </header>
   <section class="drop" id="drop">
-    <p><b>Drop files here</b>, or</p>
-    <p><button type="button" id="pick">Choose files</button></p>
+    <p><b>Drop files or a session folder here</b>, or</p>
+    <p class="web-controls"><button type="button" id="pick">Choose files</button> <button type="button" id="clear" hidden>Clear files</button></p>
     <input type="file" id="input" multiple hidden>
-    <p class="meta">A session file (<code>.jsonl</code>), any helper-agent files that belong to it, and the documents (text or PDF). Or a <code>report.json</code> made by the command-line tool, which can include a judge model's answers.</p>
+    <p class="meta">A session file (<code>.jsonl</code>), any helper-agent files that belong to it, and the documents (text, JSON, or PDF). Or a <code>report.json</code> made by the command-line tool, which can include a judge model's answers.</p>
     <ul class="files" id="files"></ul>
+    <p class="status" id="status" role="status" aria-live="polite"></p>
   </section>
   <div id="app"></div>
 </main>

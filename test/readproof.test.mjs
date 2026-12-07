@@ -804,6 +804,245 @@ test('contracts: browser modules import nothing from Node and never use innerHTM
   }
 });
 
+// ---- UI: print fidelity, contrast, disclosure cues, safe jump ids, web intake, dev server ----
+const styleCss = () => fs.readFileSync(path.join(root, 'src', 'render', 'style.css'), 'utf8');
+// Returns the text between the braces of the first block whose header matches, or null.
+const cssBlock = (css, header) => {
+  const at = css.indexOf(header);
+  if (at < 0) return null;
+  const open = css.indexOf('{', at);
+  let depth = 0;
+  for (let i = open; i < css.length; i++) {
+    if (css[i] === '{') depth++;
+    else if (css[i] === '}' && --depth === 0) return css.slice(open + 1, i);
+  }
+  return null;
+};
+// Flat list of [selectors[], body] for rules that contain no nested blocks.
+const cssRules = (css) => [...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => [m[1].split(',').map((s) => s.trim()), m[2]]);
+const cssVars = (body) => Object.fromEntries([...body.matchAll(/--([\w-]+)\s*:\s*([^;}]+)/g)].map((m) => [m[1], m[2].trim()]));
+const rulesFor = (css, sel) => cssRules(css).filter(([sels]) => sels.includes(sel)).map(([, body]) => body).join('\n');
+
+test('print css: coverage colours print, dark mode prints on light paper, and cards do not split', () => {
+  const css = styleCss();
+  for (const sel of ['.bar', '.bar i', '.sw', '.track', '.track i']) {
+    const body = rulesFor(css, sel);
+    assert.match(body, /(?<![-\w])print-color-adjust:\s*exact/, `${sel} needs print-color-adjust: exact`);
+    assert.match(body, /-webkit-print-color-adjust:\s*exact/, `${sel} needs -webkit-print-color-adjust: exact`);
+  }
+  const print = cssBlock(css, '@media print');
+  assert.ok(print, 'style.css has an @media print block');
+  const light = cssVars(cssBlock(css, ':root'));
+  const printRoot = cssVars(cssBlock(print, ':root') || '');
+  for (const name of ['bg', 'card', 'ink', 'mute', 'line', 'read', 'helper', 'lost', 'search', 'never', 'ok', 'warn', 'bad', 'dim']) {
+    assert.equal(printRoot[name], light[name], `print must force the light value of --${name}`);
+  }
+  for (const sel of ['.card', '.doc', '.item']) assert.match(rulesFor(print, sel), /break-inside:\s*avoid/, `${sel} must not split across pages`);
+  for (const sel of ['.jump', '.drop', '.web-controls', '.files']) assert.match(rulesFor(print, sel), /display:\s*none/, `${sel} must be hidden in print`);
+  assert.doesNotMatch(print, /details\.range\s*>\s*\*/, 'print must not force-collapse ranges the reader opened');
+});
+
+test('contrast: every light-mode foreground colour is at least 4.5:1 on the page and card backgrounds', () => {
+  const lum = (hex) => {
+    const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+  const css = styleCss();
+  const modes = [['light', cssVars(cssBlock(css, ':root'))], ['dark', { ...cssVars(cssBlock(css, ':root')), ...cssVars(cssBlock(cssBlock(css, '@media (prefers-color-scheme: dark)'), ':root')) }]];
+  for (const [mode, v] of modes) {
+    for (const name of ['ink', 'mute', 'read', 'helper', 'lost', 'search', 'never', 'ok', 'warn', 'bad', 'dim']) {
+      assert.match(v[name], /^#[0-9a-f]{6}$/i, `--${name} must be a 6-digit hex`);
+      for (const bg of ['bg', 'card']) assert.ok(ratio(v[name], v[bg]) >= 4.5, `${mode} --${name} ${v[name]} on --${bg} ${v[bg]} is ${ratio(v[name], v[bg]).toFixed(2)}:1, needs 4.5:1`);
+    }
+  }
+});
+
+test('coverage states stay distinguishable without colour: five different fills', () => {
+  const css = styleCss();
+  const fills = {};
+  for (const st of ['read', 'helper', 'lost', 'search', 'never']) {
+    const body = rulesFor(css, `.sw.s-${st}`) || '';
+    fills[st] = (body.match(/background:[^;]+/) || ['solid'])[0].replace(/\s+/g, ' ');
+    assert.equal(rulesFor(css, `.bar i.s-${st}`).match(/background:[^;]+/)?.[0].replace(/\s+/g, ' ') ?? 'solid', fills[st], `the bar uses the same fill as the key for ${st}`);
+  }
+  assert.equal(fills.read, 'solid', 'read stays a plain fill');
+  for (const st of ['helper', 'search', 'lost', 'never']) assert.match(fills[st], /gradient/, `${st} needs a pattern`);
+  assert.equal(new Set(Object.values(fills)).size, 5, 'all five fills differ');
+});
+
+test('disclosure cue: range summaries show a chevron that turns when open', () => {
+  const css = styleCss();
+  assert.match(rulesFor(css, '.range summary::before'), /content:\s*["'](?:▸|\\25B8)["']/i);
+  assert.match(rulesFor(css, '.range[open] > summary::before'), /rotate\(90deg\)/);
+});
+
+// A minimal DOM so render() can run in Node. Records ids, attributes, listeners and style.
+const uiDom = () => {
+  const byId = new Map();
+  const makeNode = (tag) => {
+    const n = { tag, className: '', textContent: '', children: [], style: {}, dataset: {}, attrs: {}, listeners: {}, open: false,
+      append(...items) { for (const x of items) { const k = typeof x === 'string' ? { textContent: x, children: [] } : x; k.parent = this; this.children.push(k); } },
+      setAttribute(k, v) { this.attrs[k] = String(v); },
+      addEventListener(ev, fn) { this.listeners[ev] = fn; },
+      closest(sel) { for (let p = this; p; p = p.parent) if (p.tag === sel) return p; return null; },
+      scrollIntoView(opts) { n.scrolled = [n.closest('details')?.open, opts]; },
+    };
+    let id = '';
+    Object.defineProperty(n, 'id', { get: () => id, set: (v) => { id = v; byId.set(v, n); } });
+    return n;
+  };
+  const prev = globalThis.document, prevLoc = globalThis.location;
+  globalThis.document = { createElement: makeNode, createTextNode: (t) => ({ tag: '#text', textContent: String(t), children: [] }), getElementById: (i) => byId.get(i) || null };
+  globalThis.location = { hash: '' };
+  const walk = (n, out = []) => { out.push(n); for (const c of n.children || []) walk(c, out); return out; };
+  return { makeNode, walk, byId, restore() { globalThis.document = prev; globalThis.location = prevLoc; } };
+};
+const uiReport = (docNames, extra = {}) => ({
+  title: 't', harness: 'claude-code', generatedAt: '2026-01-01T00:00:00Z', readRanges: 'exact',
+  summary: { read: 'r', failed: 'f', said: 's', second: 'x' },
+  documents: docNames.map((name, i) => ({ name, path: `/dir${i}/${name}`, unit: 'line', total: 3, pctMain: 100, notes: [], reads: [], lines: ['a', 'b', 'c'], ranges: [{ from: 1, to: 3, state: 'read' }] })),
+  failures: [], claims: [], timeline: [], handoffs: [], notChecked: [], proof: {}, ...extra,
+});
+
+test('render: evidence jump ids use the document index, so odd or repeated file names still work', () => {
+  const dom = uiDom();
+  try {
+    const names = ['my lease #1 100%.md', 'notes.md', 'notes.md'];
+    const claims = [{ text: 'q', verdict: 'supported', decidedBy: 'code', flags: [], evidence: { doc: 'my lease #1 100%.md', from: 2, to: 2 } }];
+    const root = dom.makeNode('main');
+    render(uiReport(names, { claims }), root);
+    const all = dom.walk(root);
+    const ids = all.map((n) => n.id).filter((i) => i && i.startsWith('L-'));
+    assert.equal(ids.length, 9, 'three lines in each of three documents');
+    assert.equal(new Set(ids).size, 9, 'ids are unique even when two documents share a name');
+    for (const id of ids) assert.match(id, /^L-\d+-\d+$/, `unsafe id ${id}`);
+    const jump = all.find((n) => n.className === 'jump');
+    assert.equal(jump.href, '#L-0-2');
+    const target = dom.byId.get('L-0-2');
+    const details = dom.makeNode('details'); details.append(target);
+    assert.equal(details.open, false);
+    let prevented = false;
+    jump.listeners.click({ preventDefault() { prevented = true; } });
+    assert.ok(prevented || globalThis.location.hash === '#L-0-2');
+    assert.equal(details.open, true, 'the range opens');
+    assert.deepEqual(target.scrolled, [true, { block: 'center' }], 'scrolls to the line after the range is open');
+  } finally { dom.restore(); }
+});
+
+test('render: timeline is a labelled region, lanes without times do not draw NaN%, and times are shown in UTC', () => {
+  const dom = uiDom();
+  try {
+    const timeline = [
+      { id: 'main', kind: 'main', label: 'Main thread', models: ['m'], start: '2026-01-01T10:00:00Z', end: '2026-01-01T10:10:00Z' },
+      { id: 'agent-1', kind: 'sub', label: 'Helper', models: [], start: null, end: undefined },
+    ];
+    const failures = [{ label: 'Read failed', at: '2026-01-01T10:00:00+02:00', thread: 'main', model: 'm', detail: '' }];
+    const root = dom.makeNode('main');
+    render(uiReport(['a.md'], { timeline, failures }), root);
+    const all = dom.walk(root);
+    const tl = all.find((n) => n.className === 'timeline');
+    assert.ok(tl, 'timeline drawn');
+    assert.equal(tl.attrs.role, 'region');
+    assert.ok(tl.attrs['aria-label'], 'timeline has an aria-label');
+    for (const n of all) for (const v of Object.values(n.style || {})) assert.doesNotMatch(String(v), /NaN/, 'no NaN in styles');
+    const metas = all.filter((n) => n.className === 'meta').map((n) => n.textContent);
+    assert.ok(metas.some((t) => t.startsWith('08:00:00 UTC')), `non-UTC offsets are converted: ${metas.join(' | ')}`);
+    // a report with no timeline at all still renders
+    render(uiReport(['a.md'], { timeline: undefined }), dom.makeNode('main'));
+  } finally { dom.restore(); }
+});
+
+test('web intake: json files are only reports when they have the report shape; names and extensions are case-insensitive', async () => {
+  const { fileKind, isReportShape, decodeUtf8, sortInputs } = await import('../web/intake.js');
+  const enc = (s) => new TextEncoder().encode(s);
+  assert.equal(fileKind('A.JSONL'), 'session');
+  assert.equal(fileKind('agent-1.META.JSON'), 'meta');
+  assert.equal(fileKind('x.Json'), 'json');
+  assert.equal(fileKind('Lease.PDF'), 'pdf');
+  assert.equal(fileKind('lease.md'), 'doc');
+  assert.equal(isReportShape({ summary: {}, documents: [], claims: [], failures: [] }), true);
+  assert.equal(isReportShape({ summary: {}, documents: [] }), false);
+  assert.equal(isReportShape(null), false);
+  assert.equal(isReportShape([]), false);
+
+  const goodReport = { summary: { read: '', failed: '', said: '', second: '' }, documents: [], claims: [], failures: [] };
+  const withReport = await sortInputs([
+    { name: 'config.json', bytes: enc('{"settings":true}') },
+    { name: 'report.JSON', bytes: enc(JSON.stringify(goodReport)) },
+  ]);
+  assert.deepEqual(withReport.report, goodReport);
+
+  const other = await sortInputs([
+    { name: 'data.json', bytes: enc('{"rate": 5}') },
+    { name: 's.JSONL', bytes: enc('{}\n') },
+    { name: 'agent-7.JSONL', bytes: enc('{}\n') },
+    { name: 'agent-7.META.JSON', bytes: enc('{"agentType":"x"}') },
+  ]);
+  assert.equal(other.report, null, 'an unrelated .json is not a report');
+  assert.deepEqual(other.docs.map((d) => d.path), ['data.json'], 'an unrelated .json is audited like any document');
+  assert.deepEqual(other.docs[0].text, '{"rate": 5}');
+  assert.deepEqual(other.sessions.map((s) => s.path), ['s.JSONL', 'subagents/agent-7.JSONL']);
+  assert.deepEqual(other.sessions[1].meta, { agentType: 'x' }, 'meta files attach to their helper session');
+
+  const bad = await sortInputs([{ name: 'broken.json', bytes: enc('{nope') }]);
+  assert.equal(bad.report, null);
+  assert.equal(bad.docs.length, 1, 'broken json is just text');
+
+  assert.equal(decodeUtf8(enc('héllo')), 'héllo');
+  assert.equal(decodeUtf8(new Uint8Array([0x50, 0x4b, 3, 4, 0, 0, 0xff, 0xfe])), null);
+  assert.equal(decodeUtf8(new Uint8Array([0xc3, 0x28])), null, 'invalid UTF-8 is not text');
+  const binary = await sortInputs([{ name: 'contract.docx', bytes: new Uint8Array([0x50, 0x4b, 3, 4, 0, 0, 0xff]) }, { name: 'ok.md', bytes: enc('hi') }]);
+  assert.deepEqual(binary.docs.map((d) => d.path), ['ok.md']);
+  assert.equal(binary.skipped.length, 1);
+  assert.match(binary.skipped[0], /contract\.docx/);
+  assert.match(binary.skipped[0], /not plain text/i);
+});
+
+test('web app: clear button, per-file chips, status region, folder drops, and no innerHTML', () => {
+  const app = fs.readFileSync(path.join(root, 'web', 'app.js'), 'utf8');
+  const html = fs.readFileSync(path.join(root, 'web', 'index.html'), 'utf8');
+  assert.doesNotMatch(app, /\b(?:innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b/);
+  assert.doesNotMatch(app, /\bfetch\s*\(|XMLHttpRequest|WebSocket|sendBeacon/);
+  assert.match(html, /id="clear"/);
+  assert.match(html, /Clear files/);
+  assert.match(html, /aria-live="polite"/);
+  assert.match(html, /class="web-controls"/);
+  assert.match(app, /input\.value\s*=\s*''/, 'the file input is reset so the same file can be chosen again');
+  assert.match(app, /webkitGetAsEntry/, 'folders can be dropped');
+  assert.match(app, /from '\.\/intake\.js'/);
+  assert.match(app, /getElementById\('clear'\)/);
+  assert.match(app, /Remove \$\{/, 'each file chip has a remove button');
+  assert.doesNotMatch(app, /\.endsWith\('\.json'\)/, 'classification goes through intake.js, case-insensitively');
+});
+
+test('dev server: redirects bare directory urls, rejects bad paths, and stays inside the project', async () => {
+  const { spawn } = await import('node:child_process');
+  const http = await import('node:http');
+  const child = spawn(process.execPath, [path.join(root, 'fixtures', 'serve.mjs'), '0'], { cwd: root, stdio: ['ignore', 'pipe', 'inherit'] });
+  try {
+    const port = await new Promise((resolve, reject) => {
+      let buf = '';
+      child.stdout.on('data', (d) => { buf += d; const m = buf.match(/127\.0\.0\.1:(\d+)/); if (m) resolve(+m[1]); });
+      child.on('exit', (c) => reject(new Error(`server exited ${c}`)));
+      setTimeout(() => reject(new Error('server did not start')), 5000);
+    });
+    const get = (p) => new Promise((resolve, reject) => {
+      http.get({ host: '127.0.0.1', port, path: p }, (res) => { res.resume(); res.on('end', () => resolve(res)); }).on('error', reject);
+    });
+    const r1 = await get('/web');
+    assert.ok([301, 302, 307, 308].includes(r1.statusCode), `expected a redirect, got ${r1.statusCode}`);
+    assert.equal(r1.headers.location, '/web/');
+    assert.equal((await get('/web/')).statusCode, 200);
+    assert.equal((await get('/web/app.js')).statusCode, 200);
+    assert.equal((await get('/nope.txt')).statusCode, 404);
+    assert.equal((await get('/%E0%A4%A')).statusCode, 400, 'a bad percent escape is a 400, not a crash');
+    assert.equal((await get('/..%2f..%2fetc')).statusCode, 403);
+    assert.equal((await get(`/..%2f${path.basename(root)}-sibling/x`)).statusCode, 403, 'a sibling folder that shares the prefix is outside the root');
+    assert.equal((await get('/')).statusCode, 200, 'still alive after the bad requests');
+  } finally { child.kill(); }
+});
+
 test('package: package.json declares bin, files, engines and repository', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
   assert.equal(pkg.bin?.readproof, 'bin/readproof.mjs');

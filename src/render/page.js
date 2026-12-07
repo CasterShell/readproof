@@ -19,7 +19,14 @@ const STATE = {
 const HANDOFF = { checked: 'Checked', replaced: 'Replaced', delegated: 'Handed off', switched: 'Model changed', advised: 'Advisor' };
 
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
-const time = (t) => (t ? `${t.slice(11, 19)} UTC` : '');
+// Always show UTC, even when a timestamp carries another offset (10:00+02:00 is 08:00 UTC).
+const time = (t) => {
+  if (!t) return '';
+  const ms = Date.parse(t);
+  if (Number.isFinite(ms)) return `${new Date(ms).toISOString().slice(11, 19)} UTC`;
+  const m = /^\d{4}-\d\d-\d\d[T ](\d\d:\d\d:\d\d)/.exec(String(t));
+  return m ? `${m[1]} UTC` : '';
+};
 const range = (r) => (r.from === r.to ? `${r.from}` : `${r.from}–${r.to}`);
 
 export function render(report, root) {
@@ -66,7 +73,7 @@ export function render(report, root) {
     docs.append(legend);
   }
   if (!report.documents.length && !isNone) docs.append(el('p', 'none', isEst ? 'No clear document reads were recorded.' : 'The session read no documents.'));
-  for (const d of report.documents) {
+  for (const [docIdx, d] of report.documents.entries()) {
     const box = el('article', 'doc');
     const h = el('h3', null, d.name);
     if (isNone) h.append(el('span', 'meta', d.total != null ? `coverage not recorded · ${d.total} ${d.unit}${d.total === 1 ? '' : 's'}` : 'coverage not recorded'));
@@ -92,7 +99,7 @@ export function render(report, root) {
       if (d.lines) {
         const known = d.lines.slice(r.from - 1, r.to);
         if (known.every((l) => l == null)) det.append(el('p', 'none', 'The session never loaded this part and the document was not provided, so its text is unknown.'));
-        else { const pre = el('pre', 'text'); known.forEach((l, i) => { const row = el('span', 'ln'); row.dataset.n = String(r.from + i); row.id = `L-${d.name}-${r.from + i}`; row.textContent = (l ?? '') + '\n'; pre.append(row); }); det.append(pre); }
+        else { const pre = el('pre', 'text'); known.forEach((l, i) => { const row = el('span', 'ln'); row.dataset.n = String(r.from + i); row.id = lineId(docIdx, r.from + i); row.textContent = (l ?? '') + '\n'; pre.append(row); }); det.append(pre); }
       } else det.append(el('p', 'none', d.textStatus === 'empty' ? 'No text could be extracted from these pages (the PDF may be scanned images).' : 'Page text was not extracted for this PDF.'));
       for (const x of reads.slice(0, 3)) {
         const p = proofOf(x.span, x.basis === 'inferred' || x.via === 'shell' ? 'Worked out from a shell command, not recorded exactly.' : null);
@@ -137,11 +144,21 @@ export function render(report, root) {
     if (c.reason) row.append(el('p', 'detail', c.reason));
     for (const f of c.flags || []) row.append(el('p', 'note', f));
     if (c.evidence) {
-      const doc = report.documents.find((d) => d.name === c.evidence.doc);
-      const unit = doc?.unit || 'line';
+      const docIdx = report.documents.findIndex((d) => d.name === c.evidence.doc);
+      const unit = report.documents[docIdx]?.unit || 'line';
       const a = el('a', 'jump', `Go to ${c.evidence.doc}, ${c.evidence.from === c.evidence.to ? unit : unit + 's'} ${range(c.evidence)}`);
-      a.href = `#L-${c.evidence.doc}-${c.evidence.from}`;
-      a.addEventListener('click', () => { const t = document.getElementById(`L-${c.evidence.doc}-${c.evidence.from}`); const d = t?.closest('details'); if (d) d.open = true; });
+      if (docIdx >= 0) {
+        const id = lineId(docIdx, c.evidence.from);
+        a.href = `#${id}`;
+        a.addEventListener('click', (e) => {
+          const t = document.getElementById(id);
+          if (!t) return;
+          e.preventDefault?.();
+          const d = t.closest('details'); if (d) d.open = true;
+          if (typeof location !== 'undefined') location.hash = id;
+          t.scrollIntoView?.({ block: 'center' });
+        });
+      }
       row.append(a);
     }
     const p = proofOf(c.span); if (p) row.append(p);
@@ -150,17 +167,24 @@ export function render(report, root) {
 
   // ---- second model
   const second = section(root, 'second', 'Where another model came in');
-  const t0 = Math.min(...report.timeline.map((t) => Date.parse(t.start)).filter(Number.isFinite));
-  const t1 = Math.max(...report.timeline.map((t) => Date.parse(t.end)).filter(Number.isFinite));
+  const lanes = report.timeline || [];
+  const t0 = Math.min(...lanes.map((t) => Date.parse(t.start)).filter(Number.isFinite));
+  const t1 = Math.max(...lanes.map((t) => Date.parse(t.end)).filter(Number.isFinite));
   if (Number.isFinite(t0) && t1 > t0) {
     const tl = el('div', 'timeline');
-    for (const t of report.timeline) {
+    tl.setAttribute('role', 'region'); tl.setAttribute('aria-label', 'When the main thread and any helper agents were working');
+    for (const t of lanes) {
       const row = el('div', 'lane');
       row.append(el('span', 'who', `${t.label}${t.models?.length ? ' · ' + t.models.join(', ') : ''}`));
-      const track = el('span', 'track'); const bar = el('i', t.kind === 'main' ? 'main' : 'sub');
-      bar.style.left = `${((Date.parse(t.start) - t0) / (t1 - t0)) * 100}%`;
-      bar.style.width = `${Math.max(0.8, ((Date.parse(t.end) - Date.parse(t.start)) / (t1 - t0)) * 100)}%`;
-      track.append(bar); row.append(track); tl.append(row);
+      const track = el('span', 'track');
+      const [s, e] = [Date.parse(t.start), Date.parse(t.end)];
+      if (Number.isFinite(s) && Number.isFinite(e)) { // a lane with no usable times gets an empty track, never NaN%
+        const bar = el('i', t.kind === 'main' ? 'main' : 'sub');
+        bar.style.left = `${Math.min(100, Math.max(0, ((s - t0) / (t1 - t0)) * 100))}%`;
+        bar.style.width = `${Math.min(100, Math.max(0.8, ((e - s) / (t1 - t0)) * 100))}%`;
+        track.append(bar);
+      }
+      row.append(track); tl.append(row);
     }
     second.append(tl);
   }
@@ -177,5 +201,8 @@ export function render(report, root) {
   const nc = section(root, 'limits', 'What this report could not check');
   const ul = el('ul'); for (const n of report.notChecked) ul.append(el('li', null, n)); nc.append(ul);
 }
+
+// Element ids use the document's position, not its file name: names can hold spaces, # or %, and two documents can share one.
+function lineId(docIdx, n) { return `L-${docIdx}-${n}`; }
 
 function section(root, id, title) { const s = el('section', 'block'); s.id = id; s.append(el('h2', null, title)); root.append(s); return s; }
