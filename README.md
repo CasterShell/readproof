@@ -81,6 +81,12 @@ node bin/readproof.mjs report <session> --doc <doc> --judge claude --calibration
 
 The report then states how often the judge agreed with a person, and how often it passed something the person failed. Without this, the report says the judge's error rate is unknown.
 
+#### One measured result so far
+
+`fixtures/make-calibration.mjs` writes an invented session in which a model reads a 28-clause cleaning agreement and makes 24 plain statements about it: some right, some wrong in a small way, some about things the agreement never mentions. One person labelled all 24 on 2026-12-06 without seeing the judge's answers (`fixtures/calibration/labels.json`). The built-in Claude judge then agreed on 22 of 24 and passed none that the person failed (`fixtures/calibration/calibration.json`). In both disagreements the judge was the stricter one.
+
+This is a small test: one judge, one labeller, one short and clear document, and statements written for the purpose. It says nothing yet about long or messy documents. Label your own sessions before you rely on a judge for them.
+
 ## What the five colours mean
 
 | State | Meaning |

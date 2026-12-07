@@ -142,6 +142,13 @@ test('claims: without the document, a missing quote is not called invented', asy
   assert.ok(claim(report, /repaint/).flags.length);
 });
 
+test('claims: a number with a thousands comma is found; an invented number is still flagged', () => {
+  const docs = [{ kind: 'text', name: 'a.md', total: 1, lines: ['The monthly fee is 1,850 GBP plus VAT.'], ranges: [{ from: 1, to: 1, state: 'read' }] }];
+  assert.deepEqual(codeCheck('The monthly fee is 1,850 GBP before VAT.', docs).flags, []);
+  assert.deepEqual(codeCheck('The monthly fee is 1850 GBP.', docs).flags, []);
+  assert.match(codeCheck('The fee has applied since 2019.', docs).flags[0], /2019/);
+});
+
 test('claims: splitting keeps statements and drops headings, questions and code', () => {
   const got = splitClaims('## Title\n\n- The fee is 3.5 percent of the total. It applies e.g. to late rent.\n```\ncode here is ignored fully\n```\nShall I go on with it?');
   assert.deepEqual(got, ['The fee is 3.5 percent of the total.', 'It applies e.g. to late rent.']);

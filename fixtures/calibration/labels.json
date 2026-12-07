@@ -1,0 +1,125 @@
+{
+ "how": "For each statement set \"label\" to supported, not_supported or cant_tell. Do this before you look at the judge's answers.",
+ "labels": [
+  {
+   "id": "c1",
+   "text": "The agreement runs for 24 months from 1 March 2026.",
+   "label": "supported"
+  },
+  {
+   "id": "c2",
+   "text": "It renews automatically for another 24 months unless notice is given.",
+   "label": "not_supported"
+  },
+  {
+   "id": "c3",
+   "text": "Notice to stop the renewal must be given at least 90 days before the term ends.",
+   "label": "supported"
+  },
+  {
+   "id": "c4",
+   "text": "Cleaning takes place every weekday evening after 18:30.",
+   "label": "supported"
+  },
+  {
+   "id": "c5",
+   "text": "Saturday cleaning is included every week at no extra cost.",
+   "label": "not_supported"
+  },
+  {
+   "id": "c6",
+   "text": "The cleaners are responsible for emptying the clinical waste bins.",
+   "label": "not_supported"
+  },
+  {
+   "id": "c7",
+   "text": "Outside windows are cleaned four times a year.",
+   "label": "supported"
+  },
+  {
+   "id": "c8",
+   "text": "The client supplies the cleaning products.",
+   "label": "not_supported"
+  },
+  {
+   "id": "c9",
+   "text": "The monthly fee is 1,850 GBP before VAT.",
+   "label": "supported"
+  },
+  {
+   "id": "c10",
+   "text": "The fee can go up by at most 4 percent a year.",
+   "label": "supported"
+  },
+  {
+   "id": "c11",
+   "text": "Invoices must be paid within 14 days.",
+   "label": "not_supported"
+  },
+  {
+   "id": "c12",
+   "text": "Late payment interest is 2 percent a year.",
+   "label": "not_supported"
+  },
+  {
+   "id": "c13",
+   "text": "Every cleaner needs a background check before starting.",
+   "label": "supported"
+  },
+  {
+   "id": "c14",
+   "text": "If a cleaner loses a key, the client pays to change the locks.",
+   "label": "not_supported"
+  },
+  {
+   "id": "c15",
+   "text": "A missed visit is either made up within two working days or credited.",
+   "label": "supported"
+  },
+  {
+   "id": "c16",
+   "text": "The contractor carries public liability insurance of at least 5 million GBP.",
+   "label": "supported"
+  },
+  {
+   "id": "c17",
+   "text": "The contractor has unlimited liability for damage caused by its staff.",
+   "label": "not_supported"
+  },
+  {
+   "id": "c18",
+   "text": "Either side can end the agreement at any time with 60 days notice.",
+   "label": "supported"
+  },
+  {
+   "id": "c19",
+   "text": "The client can end it on 7 days notice if complaints keep going unfixed.",
+   "label": "supported"
+  },
+  {
+   "id": "c20",
+   "text": "The contractor employs twelve cleaners at this site.",
+   "label": "not_supported"
+  },
+  {
+   "id": "c21",
+   "text": "Brightwell has cleaned the practice since 2019.",
+   "label": "not_supported"
+  },
+  {
+   "id": "c22",
+   "text": "The contractor may use subcontractors freely.",
+   "label": "not_supported"
+  },
+  {
+   "id": "c23",
+   "text": "Disputes go to arbitration in London.",
+   "label": "cant_tell"
+  },
+  {
+   "id": "c24",
+   "text": "Staff are forbidden from photographing patient records.",
+   "label": "supported"
+  }
+ ]
+}

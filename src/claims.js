@@ -109,9 +109,10 @@ export function codeCheck(text, docs) {
   // 3. Numbers that appear nowhere in the document: a hint, not a verdict (a count or a sum can be worked out).
   const known = textDocs.map(indexDoc).filter(Boolean);
   if (known.length) {
-    const hay = known.map((k) => k.text).join(' ');
+    // Compare against the document as written, minus thousands commas, so "1,850" and "1850" are one number.
+    const hay = textDocs.map((d) => (d.lines || []).filter((l) => l != null).join('\n')).join('\n').replace(/(?<=\d),(?=\d{3}\b)/g, '');
     const nums = [...new Set((text.match(/\d[\d,]*(?:\.\d+)?/g) || []).map((n) => n.replace(/,/g, '')).filter((n) => n.replace(/\D/g, '').length >= 2))];
-    const missing = nums.filter((n) => !hay.replace(/,/g, '').includes(n));
+    const missing = nums.filter((n) => !hay.includes(n));
     if (missing.length) flags.push(`The number${missing.length > 1 ? 's' : ''} ${missing.join(', ')} ${missing.length > 1 ? 'do' : 'does'} not appear in the document (may be worked out, may be invented).`);
   }
   return { verdict: null, flags };
