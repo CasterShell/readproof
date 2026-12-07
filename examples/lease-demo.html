@@ -4,11 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'none'; img-src 'none'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'; script-src 'sha256-Cy9FRnpg1JnBkd2Gfs5I93CDNPrAeSj/z23TUneK2Hg='">
 <title>Lease summary (invented demo) · readproof</title>
 <style>:root {
   --bg: #f6f4ef; --card: #fffdf8; --ink: #1d1c1a; --mute: #6a665e; --line: #dcd7cb;
-  --read: #1f7a5c; --helper: #3a6fb0; --lost: #8a6bb8; --search: #c98a12; --never: #c9432f;
-  --ok: #1f7a5c; --warn: #a86a00; --bad: #b3301d; --dim: #6a665e;
+  --read: #1f7a5c; --helper: #3a6fb0; --lost: #68489c; --search: #8a5a00; --never: #b5321e;
+  --ok: #1f7a5c; --warn: #855100; --bad: #b3301d; --dim: #6a665e;
   --serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
   --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
@@ -40,8 +41,12 @@ p { margin: 0 0 .5rem; }
 .sw { width: .9rem; height: .9rem; border-radius: 2px; display: inline-block; }
 .s-read { --c: var(--read); } .s-helper { --c: var(--helper); } .s-lost { --c: var(--lost); } .s-search { --c: var(--search); } .s-never { --c: var(--never); }
 .sw, .bar i { background: var(--c); }
+.sw, .bar i, .bar, .track, .track i, .track b { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
 .sw.s-never, .bar i.s-never { background: repeating-linear-gradient(135deg, var(--c) 0 3px, transparent 3px 6px); outline: 1px solid var(--c); outline-offset: -1px; }
 .sw.s-lost, .bar i.s-lost { background: repeating-linear-gradient(90deg, var(--c) 0 4px, transparent 4px 6px); }
+/* Two more patterns so all five states differ in grayscale and for colour-blind readers: helper = fine horizontal lines, search = dots. */
+.sw.s-helper, .bar i.s-helper { background: repeating-linear-gradient(0deg, var(--c) 0 2px, transparent 2px 4px); outline: 1px solid var(--c); outline-offset: -1px; }
+.sw.s-search, .bar i.s-search { background: radial-gradient(circle, var(--c) 0 1.3px, transparent 1.6px) 0 0 / 4px 4px; outline: 1px solid var(--c); outline-offset: -1px; }
 .doc { background: var(--card); border: 1px solid var(--line); border-radius: .5rem; padding: 1.1rem; margin: 1rem 0; }
 .big { font: 600 1.7rem/1 var(--serif); margin-left: auto; }
 .path { font: .75rem var(--mono); color: var(--mute); overflow-wrap: anywhere; }
@@ -51,7 +56,12 @@ p { margin: 0 0 .5rem; }
 .range { border-left: 5px solid var(--c); margin: .35rem 0; padding: .1rem 0 .1rem .7rem; }
 .range.s-never { border-left-style: dashed; }
 .range summary, .proof summary { cursor: pointer; }
-.range summary { display: flex; flex-wrap: wrap; gap: .6rem; align-items: baseline; }
+.range summary { display: flex; flex-wrap: wrap; gap: .6rem; align-items: baseline; list-style: none; }
+.range summary::-webkit-details-marker { display: none; }
+/* display:flex hides the browser's own triangle, so draw one: it points right when closed and down when open. */
+.range summary::before { content: "\25B8"; display: inline-block; width: 1em; color: var(--mute); transition: transform .12s; }
+.range[open] > summary::before { transform: rotate(90deg); }
+@media (prefers-reduced-motion: reduce) { .range summary::before { transition: none; } }
 .tag { color: var(--c); font-weight: 600; font-size: .9rem; }
 pre { font: .8rem/1.5 var(--mono); background: var(--bg); border: 1px solid var(--line); border-radius: .3rem; padding: .6rem; margin: .5rem 0; overflow-x: auto; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 24rem; overflow-y: auto; }
 .text { counter-reset: none; }
@@ -77,11 +87,36 @@ pre { font: .8rem/1.5 var(--mono); background: var(--bg); border: 1px solid var(
 .drop { border: 2px dashed var(--line); border-radius: .6rem; padding: 2.2rem 1.2rem; text-align: center; background: var(--card); }
 .drop.over { border-color: var(--ink); }
 .drop button { font: inherit; padding: .5rem 1rem; border-radius: .4rem; border: 1px solid var(--ink); background: var(--ink); color: var(--bg); cursor: pointer; }
-.files { list-style: none; padding: 0; font-size: .9rem; }
-@media print { .proof, .drop { display: none; } details.range > *:not(summary) { display: none; } }
+.drop .secondary { background: transparent; color: var(--ink); }
+.web-controls { margin: .6rem 0 0; }
+.files { list-style: none; padding: 0; margin: .6rem 0 0; font-size: .9rem; display: flex; flex-wrap: wrap; gap: .4rem; justify-content: center; }
+.files li { display: inline-flex; align-items: center; gap: .35rem; border: 1px solid var(--line); border-radius: 99px; padding: .1rem .2rem .1rem .7rem; overflow-wrap: anywhere; }
+.drop .files button { padding: 0 .5rem; border-color: var(--line); background: transparent; color: var(--ink); line-height: 1.4; }
+.drop .files button:hover, .drop .files button:focus-visible { border-color: var(--ink); }
+@media print {
+  /* Paper is white: use the light colours even if the reader's screen is in dark mode. */
+  :root { --bg: #f6f4ef; --card: #fffdf8; --ink: #1d1c1a; --mute: #6a665e; --line: #dcd7cb;
+    --read: #1f7a5c; --helper: #3a6fb0; --lost: #68489c; --search: #8a5a00; --never: #b5321e;
+    --ok: #1f7a5c; --warn: #855100; --bad: #b3301d; --dim: #6a665e; }
+  .card, .doc, .item { break-inside: avoid; }
+  .jump, .drop, .web-controls, .files { display: none; }
+  .proof:not([open]) { display: none; }
+  .range summary::before { display: none; }
+}
 </style>
+<noscript><style>#app { display: none; }</style></noscript>
 </head>
 <body>
+<noscript>
+<section>
+<h1>Lease summary (invented demo)</h1>
+<p>The model never opened lease.md.</p>
+<p>1 step failed.</p>
+<p>2 of 8 statements are not supported by the document; 6 are about parts it never read.</p>
+<p>A different model (model-b-large) checked the work, and 1 file was rewritten afterwards.</p>
+<p>Turn on scripts, or open this file in a web browser, to see the full report.</p>
+</section>
+</noscript>
 <main id="app"><p>Loading the report…</p></main>
 <script type="module">
 // Draws a report into the page. No imports: the CLI inlines this file into the single-file report.
@@ -105,19 +140,29 @@ const STATE = {
 const HANDOFF = { checked: 'Checked', replaced: 'Replaced', delegated: 'Handed off', switched: 'Model changed', advised: 'Advisor' };
 
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
-const time = (t) => (t ? `${t.slice(11, 19)} UTC` : '');
+// Always show UTC, even when a timestamp carries another offset (10:00+02:00 is 08:00 UTC).
+const time = (t) => {
+  if (!t) return '';
+  const ms = Date.parse(t);
+  if (Number.isFinite(ms)) return `${new Date(ms).toISOString().slice(11, 19)} UTC`;
+  const m = /^\d{4}-\d\d-\d\d[T ](\d\d:\d\d:\d\d)/.exec(String(t));
+  return m ? `${m[1]} UTC` : '';
+};
 const range = (r) => (r.from === r.to ? `${r.from}` : `${r.from}–${r.to}`);
 
 function render(report, root) {
   root.textContent = '';
-  const proofOf = (id) => {
+  const threadKind = new Map((report.timeline || []).map((t) => [t.id, t.kind]));
+  const threadLabel = (id) => (threadKind.get(id) === 'sub' || id?.startsWith('agent-') ? 'helper agent' : 'main thread');
+  const proofOf = (id, note) => {
     const p = report.proof?.[id];
     if (!p) return null;
     const d = el('details', 'proof');
     d.append(el('summary', null, 'Show the recorded step'));
-    const who = [time(p.at), p.model, p.thread?.startsWith('agent-') ? 'helper agent' : 'main thread'].filter(Boolean).join(' · ');
+    const who = [time(p.at), p.model, threadLabel(p.thread)].filter(Boolean).join(' · ');
     d.append(el('p', 'meta', who));
     if (p.name) d.append(el('p', 'meta', `Tool: ${p.name}`));
+    if (note) d.append(el('p', 'meta', note));
     for (const [k, v] of [['Sent', p.input], ['Came back', p.output], ['Said', p.text]]) if (v) { d.append(el('p', 'k', k)); d.append(el('pre', null, v)); }
     return d;
   };
@@ -139,37 +184,53 @@ function render(report, root) {
 
   // ---- documents
   const docs = section(root, 'docs', 'How much of each document it read');
-  const legend = el('p', 'legend');
-  for (const st of Object.keys(STATE)) { const i = el('span', 'key'); i.append(el('i', 'sw s-' + st), document.createTextNode(STATE[st])); legend.append(i); }
-  docs.append(legend);
-  if (!report.documents.length) docs.append(el('p', 'none', 'The session read no documents.'));
-  for (const d of report.documents) {
+  const isNone = report.readRanges === 'none';
+  const isEst = report.readRanges === 'estimated';
+  if (isNone) docs.append(el('p', 'note', 'This session format does not record which lines were read, so coverage could not be measured.'));
+  else if (isEst) docs.append(el('p', 'note', 'This session format does not record exact read ranges, so the figures below are an estimate.'));
+  if (!isNone) {
+    const legend = el('p', 'legend');
+    for (const st of Object.keys(STATE)) { const i = el('span', 'key'); i.append(el('i', 'sw s-' + st), document.createTextNode(STATE[st])); legend.append(i); }
+    docs.append(legend);
+  }
+  if (!report.documents.length && !isNone) docs.append(el('p', 'none', isEst ? 'No clear document reads were recorded.' : 'The session read no documents.'));
+  for (const [docIdx, d] of report.documents.entries()) {
     const box = el('article', 'doc');
     const h = el('h3', null, d.name);
-    if (d.total != null && d.pctMain != null) h.append(el('span', 'big', `${d.pctMain}%`), el('span', 'meta', ` read by the model · ${d.total} ${d.unit}s`));
+    if (isNone) h.append(el('span', 'meta', d.total != null ? `coverage not recorded · ${d.total} ${d.unit}${d.total === 1 ? '' : 's'}` : 'coverage not recorded'));
+    else if (d.total != null && d.pctMain != null) h.append(el('span', 'big', `${d.pctMain}%`), el('span', 'meta', ` ${isEst ? 'estimated ' : ''}read by the model · ${d.total} ${d.unit}${d.total === 1 ? '' : 's'}`));
     else h.append(el('span', 'meta', 'full length not recorded'));
     box.append(h);
     box.append(el('p', 'path', d.path));
-    if (d.total && d.pctMain != null) {
+    if (!isNone && d.total && d.pctMain != null) {
       const bar = el('div', 'bar'); bar.setAttribute('role', 'img');
       bar.setAttribute('aria-label', d.ranges.map((r) => `${d.unit}s ${range(r)}: ${STATE[r.state]}`).join('; '));
       for (const r of d.ranges) { const seg = el('i', 's-' + r.state); seg.style.flexGrow = String(r.to - r.from + 1); seg.title = `${d.unit}s ${range(r)}: ${STATE[r.state]}`; bar.append(seg); }
       box.append(bar);
     }
     for (const n of d.notes) box.append(el('p', 'note', n));
-    for (const r of d.ranges) {
+    if (!isNone) for (const r of d.ranges) {
       const det = el('details', 'range s-' + r.state);
       const sum = el('summary');
+      const reads = d.reads.filter((x) => (x.from != null ? x.from <= r.to && x.to >= r.from : !x.tailLines) && r.state !== 'never' && r.state !== 'search');
+      const inferred = reads.filter((x) => x.basis === 'inferred' || x.via === 'shell');
       sum.append(el('b', null, `${d.unit === 'page' ? 'Pages' : 'Lines'} ${range(r)}`), el('span', 'tag', STATE[r.state]), el('span', 'meta', `${r.to - r.from + 1} ${d.unit}${r.to > r.from ? 's' : ''}`));
+      if (inferred.length) sum.append(el('span', 'meta', inferred.length === reads.length ? 'worked out from a shell command' : 'partly worked out from a shell command'));
       det.append(sum);
       if (d.lines) {
         const known = d.lines.slice(r.from - 1, r.to);
         if (known.every((l) => l == null)) det.append(el('p', 'none', 'The session never loaded this part and the document was not provided, so its text is unknown.'));
-        else { const pre = el('pre', 'text'); known.forEach((l, i) => { const row = el('span', 'ln'); row.dataset.n = String(r.from + i); row.id = `L-${d.name}-${r.from + i}`; row.textContent = (l ?? '') + '\n'; pre.append(row); }); det.append(pre); }
-      } else det.append(el('p', 'none', 'Page text is not shown for PDFs.'));
-      const reads = d.reads.filter((x) => (x.from != null ? x.from <= r.to && x.to >= r.from : true) && r.state !== 'never' && r.state !== 'search');
-      for (const x of reads.slice(0, 3)) { const p = proofOf(x.span); if (p) det.append(p); }
+        else { const pre = el('pre', 'text'); known.forEach((l, i) => { const row = el('span', 'ln'); row.dataset.n = String(r.from + i); row.id = lineId(docIdx, r.from + i); row.textContent = (l ?? '') + '\n'; pre.append(row); }); det.append(pre); }
+      } else det.append(el('p', 'none', d.textStatus === 'empty' ? 'No text could be extracted from these pages (the PDF may be scanned images).' : 'Page text was not extracted for this PDF.'));
+      for (const x of reads.slice(0, 3)) {
+        const p = proofOf(x.span, x.basis === 'inferred' || x.via === 'shell' ? 'Worked out from a shell command, not recorded exactly.' : null);
+        if (p) det.append(p);
+      }
       box.append(det);
+    }
+    for (const x of d.reads.filter((r) => r.tailLines)) {
+      const p = proofOf(x.span, 'Worked out from a shell command, not recorded exactly.');
+      if (p) box.append(p);
     }
     docs.append(box);
   }
@@ -180,7 +241,7 @@ function render(report, root) {
   for (const f of report.failures) {
     const row = el('article', 'item');
     row.append(el('p', 'label', f.label));
-    row.append(el('p', 'meta', [time(f.at), f.thread?.startsWith('agent-') ? 'helper agent' : 'main thread', f.model].filter(Boolean).join(' · ')));
+    row.append(el('p', 'meta', [time(f.at), threadLabel(f.thread), f.model].filter(Boolean).join(' · ')));
     if (f.detail) row.append(el('p', 'detail', f.detail));
     const p = proofOf(f.span); if (p) row.append(p);
     fail.append(row);
@@ -195,14 +256,30 @@ function render(report, root) {
     const row = el('article', 'item claim t-' + tone);
     row.append(el('p', 'quote', c.text));
     const v = el('p', 'verdict'); v.append(el('span', 'pill t-' + tone, label));
-    v.append(el('span', 'meta', c.decidedBy === 'code' ? 'decided by a code check' : c.decidedBy ? `judged by ${c.decidedBy.slice(6)}` : 'no check ran'));
+    const meta = [
+      c.source?.kind === 'file' && c.source.file ? `written to ${c.source.file}` : null,
+      c.decidedBy === 'code' ? 'decided by a code check' : c.decidedBy ? `judged by ${c.decidedBy.slice(6)}` : 'no check ran',
+    ].filter(Boolean).join(' · ');
+    v.append(el('span', 'meta', meta));
     row.append(v);
     if (c.reason) row.append(el('p', 'detail', c.reason));
     for (const f of c.flags || []) row.append(el('p', 'note', f));
     if (c.evidence) {
-      const a = el('a', 'jump', `Go to ${c.evidence.doc}, ${c.evidence.from === c.evidence.to ? 'line' : 'lines'} ${range(c.evidence)}`);
-      a.href = `#L-${c.evidence.doc}-${c.evidence.from}`;
-      a.addEventListener('click', () => { const t = document.getElementById(`L-${c.evidence.doc}-${c.evidence.from}`); const d = t?.closest('details'); if (d) d.open = true; });
+      const docIdx = report.documents.findIndex((d) => d.name === c.evidence.doc);
+      const unit = report.documents[docIdx]?.unit || 'line';
+      const a = el('a', 'jump', `Go to ${c.evidence.doc}, ${c.evidence.from === c.evidence.to ? unit : unit + 's'} ${range(c.evidence)}`);
+      if (docIdx >= 0) {
+        const id = lineId(docIdx, c.evidence.from);
+        a.href = `#${id}`;
+        a.addEventListener('click', (e) => {
+          const t = document.getElementById(id);
+          if (!t) return;
+          e.preventDefault?.();
+          const d = t.closest('details'); if (d) d.open = true;
+          if (typeof location !== 'undefined') location.hash = id;
+          t.scrollIntoView?.({ block: 'center' });
+        });
+      }
       row.append(a);
     }
     const p = proofOf(c.span); if (p) row.append(p);
@@ -211,17 +288,24 @@ function render(report, root) {
 
   // ---- second model
   const second = section(root, 'second', 'Where another model came in');
-  const t0 = Math.min(...report.timeline.map((t) => Date.parse(t.start)).filter(Number.isFinite));
-  const t1 = Math.max(...report.timeline.map((t) => Date.parse(t.end)).filter(Number.isFinite));
+  const lanes = report.timeline || [];
+  const t0 = Math.min(...lanes.map((t) => Date.parse(t.start)).filter(Number.isFinite));
+  const t1 = Math.max(...lanes.map((t) => Date.parse(t.end)).filter(Number.isFinite));
   if (Number.isFinite(t0) && t1 > t0) {
     const tl = el('div', 'timeline');
-    for (const t of report.timeline) {
+    tl.setAttribute('role', 'region'); tl.setAttribute('aria-label', 'When the main thread and any helper agents were working');
+    for (const t of lanes) {
       const row = el('div', 'lane');
       row.append(el('span', 'who', `${t.label}${t.models?.length ? ' · ' + t.models.join(', ') : ''}`));
-      const track = el('span', 'track'); const bar = el('i', t.kind === 'main' ? 'main' : 'sub');
-      bar.style.left = `${((Date.parse(t.start) - t0) / (t1 - t0)) * 100}%`;
-      bar.style.width = `${Math.max(0.8, ((Date.parse(t.end) - Date.parse(t.start)) / (t1 - t0)) * 100)}%`;
-      track.append(bar); row.append(track); tl.append(row);
+      const track = el('span', 'track');
+      const [s, e] = [Date.parse(t.start), Date.parse(t.end)];
+      if (Number.isFinite(s) && Number.isFinite(e)) { // a lane with no usable times gets an empty track, never NaN%
+        const bar = el('i', t.kind === 'main' ? 'main' : 'sub');
+        bar.style.left = `${Math.min(100, Math.max(0, ((s - t0) / (t1 - t0)) * 100))}%`;
+        bar.style.width = `${Math.min(100, Math.max(0.8, ((e - s) / (t1 - t0)) * 100))}%`;
+        track.append(bar);
+      }
+      row.append(track); tl.append(row);
     }
     second.append(tl);
   }
@@ -239,11 +323,18 @@ function render(report, root) {
   const ul = el('ul'); for (const n of report.notChecked) ul.append(el('li', null, n)); nc.append(ul);
 }
 
+// Element ids use the document's position, not its file name: names can hold spaces, # or %, and two documents can share one.
+function lineId(docIdx, n) { return `L-${docIdx}-${n}`; }
+
 function section(root, id, title) { const s = el('section', 'block'); s.id = id; s.append(el('h2', null, title)); root.append(s); return s; }
 
-const bytes = Uint8Array.from(atob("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"), (c) => c.charCodeAt(0));
-const text = await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
-render(JSON.parse(text), document.getElementById('app'));
+try {
+  const bytes = Uint8Array.from(atob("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"), (c) => c.charCodeAt(0));
+  const text = await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+  render(JSON.parse(text), document.getElementById('app'));
+} catch (e) {
+  document.getElementById('app').textContent = "This report could not be opened in this browser. Try a current version of Chrome, Edge, Firefox or Safari.";
+}
 </script>
 </body>
 </html>
